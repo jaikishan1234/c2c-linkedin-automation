@@ -1,31 +1,167 @@
 # C2C LinkedIn Automation
 
-A Python-based C2C job lead automation system designed to collect relevant job posts, filter opportunities, extract recruiter information, and manage email outreach.
+A modular Python application for collecting, filtering, extracting, storing, and reviewing C2C (Corp-to-Corp) job leads with user-approved email outreach.
 
-## Planned Features
+> **Important Notice:** The current data pipeline uses fictional sample data ([`data/sample_posts.json`](data/sample_posts.json)) and does **not** perform live LinkedIn scraping or automated LinkedIn login.
 
-- Search for relevant C2C job opportunities using configurable keywords.
-- Filter posts by date and US location.
-- Extract recruiter and company information from available post data.
-- Store and manage leads with duplicate detection.
-- Preview email templates before sending outreach emails.
-- Track collected posts and outreach activity through a dashboard.
+## Features
 
-## Tech Stack
+- **Sample Data Pipeline:** Loads and validates structured JSON job posts (`automation/collector.py`).
+- **Configurable Filtering:** Filters posts by include/exclude keywords, posting recency (default: last 24 hours), US location, and duplicate detection (`services/filtering.py`).
+- **Lead Extraction:** Extracts recruiter name, company, email address, job category (Java Developer C2C, Bench, Bench Sales, Sales, W2, Full-Time, Hotlist), and post URL without inventing missing fields (`services/extraction.py`).
+- **SQLite Persistence:** Stores leads in a local SQLite database with duplicate prevention on `post_url` and `post_id` (`database/`).
+- **FastAPI Backend:** Exposes REST endpoints for health checks, querying/importing leads, running the pipeline, and email preview/dispatch (`main.py`, `routes/`).
+- **Streamlit Dashboard:** Provides KPI overview metrics, category breakdown, search & filters, lead detail inspection, pipeline execution, and email preview/sending (`app.py`, `frontend/`).
+- **Safe Email Outreach:** Mock email mode is enabled by default, requires explicit user confirmation before sending, and blocks real SMTP dispatch to `.example` / placeholder addresses (`services/email_service.py`).
 
-- Python
-- FastAPI
-- Streamlit
-- SQLite
-- Playwright (where permitted)
-- Pandas
+## Technology Stack
 
-## Project Status
+- **Python 3.13**
+- **FastAPI** & **Uvicorn** (Backend API)
+- **Streamlit** & **Pandas** (Interactive Dashboard)
+- **SQLAlchemy** & **SQLite** (Persistence)
+- **Pydantic** & **email-validator** (Validation & Schemas)
+- **python-dotenv** & **Requests** (Configuration & HTTP client)
+- **pytest** (Automated Testing)
 
-Initial project setup.
+## Architecture Overview
 
-## Data Access and Usage
+```text
+[ data/sample_posts.json ]
+           │
+           ▼
+[ automation/collector.py ] ──► [ services/filtering.py ] ──► [ services/extraction.py ]
+                                                                          │
+                                                                          ▼
+[ Streamlit UI (app.py) ] ◄──── HTTP/JSON ────► [ FastAPI (main.py / routes/) ]
+                                                          │
+                                                          ▼
+                                               [ SQLite (database/) ]
+```
 
-The application will use authorized data sources or imported sample data. LinkedIn access will depend on available permissions and approved integration methods.
+- **Backend & Services** are decoupled from Streamlit so the pipeline and database layer can be tested and invoked independently.
+- **Email Templates** (`services/email_templates.py`) are separated from **Email Dispatch** (`services/email_service.py`) so official templates can be swapped in easily.
 
-Email outreach will require user review and approval before sending.
+## Project Directory Structure
+
+```text
+c2c-linkedin-automation/
+├── .env.example
+├── .gitignore
+├── README.md
+├── app.py                     # Streamlit dashboard entrypoint
+├── main.py                    # FastAPI application entrypoint
+├── requirements.txt
+├── automation/
+│   ├── __init__.py
+│   └── collector.py           # PostCollector interface & JSON sample loader
+├── data/
+│   ├── .gitkeep
+│   └── sample_posts.json      # Fictional sample job posts
+├── database/
+│   ├── __init__.py
+│   ├── connection.py          # SQLite engine, session & startup init_db()
+│   ├── models.py              # SQLAlchemy Lead model
+│   └── service.py             # Reusable CRUD, search & duplicate stats
+├── frontend/
+│   ├── __init__.py
+│   ├── api_client.py          # HTTP client for FastAPI backend
+│   └── components.py          # Streamlit overview, table, filters & outreach UI
+├── routes/
+│   ├── __init__.py
+│   ├── leads.py               # /api/leads endpoints
+│   ├── outreach.py            # /api/outreach endpoints
+│   ├── pipeline.py            # /api/pipeline endpoints
+│   └── schemas.py             # Pydantic request/response schemas
+├── services/
+│   ├── __init__.py
+│   ├── email_service.py       # Mock-default sender & SMTP safeguards
+│   ├── email_templates.py     # Configurable subject/body templates
+│   ├── extraction.py          # Lead field extraction & classification
+│   ├── filtering.py           # Date, US location, keyword & dedup filters
+│   └── pipeline.py            # Composable pipeline orchestration
+└── tests/
+    ├── __init__.py
+    ├── conftest.py            # Isolated temp SQLite & ASGI test client
+    ├── test_api.py
+    ├── test_collector.py
+    ├── test_database.py
+    ├── test_email.py
+    ├── test_extraction.py
+    ├── test_filtering.py
+    ├── test_health.py
+    └── test_integration.py
+```
+
+## Installation and Setup (Windows PowerShell)
+
+1. **Create and activate a virtual environment** (if not already present):
+   ```powershell
+   python -m venv venv
+   .\venv\Scripts\Activate.ps1
+   ```
+
+2. **Install dependencies:**
+   ```powershell
+   .\venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+
+3. **Configure environment variables:**
+   Copy `.env.example` to `.env` and adjust values as needed (never commit `.env`):
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+## Running the Application
+
+Start the FastAPI backend and Streamlit dashboard in two separate PowerShell terminals:
+
+- **Terminal 1 — FastAPI Backend:**
+  ```powershell
+  .\venv\Scripts\uvicorn.exe main:app --host 127.0.0.1 --port 8000 --reload
+  ```
+  API docs are available at `http://127.0.0.1:8000/docs`.
+
+- **Terminal 2 — Streamlit Dashboard:**
+  ```powershell
+  .\venv\Scripts\streamlit.exe run app.py
+  ```
+
+## API Endpoints
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Health check (`{"status": "ok"}`). |
+| `GET` | `/api/leads` | List/search leads (`job_category`, `location`, `search`, `limit`, `offset`). |
+| `GET` | `/api/leads/{lead_id}` | Retrieve a single lead by ID (`404` if missing). |
+| `POST` | `/api/leads/import` | Import a batch of leads with duplicate detection (`201`). |
+| `POST` | `/api/pipeline/run` | Execute the sample-data pipeline and persist extracted leads. |
+| `POST` | `/api/outreach/preview` | Render email subject/body preview for a lead or custom fields. |
+| `POST` | `/api/outreach/send` | Simulate (mock) or send a single user-confirmed email (`confirmed=true`). |
+
+## Running Tests
+
+Run the full test suite (all tests use isolated temporary SQLite databases and mock email sending):
+
+```powershell
+.\venv\Scripts\python.exe -m pytest -v
+```
+
+Run a specific test file (e.g., end-to-end integration tests):
+
+```powershell
+.\venv\Scripts\python.exe -m pytest tests\test_integration.py -v
+```
+
+## How Mock Email Sending Works
+
+- `EMAIL_MOCK_MODE=true` and `SMTP_ENABLED=false` are enabled by default in `EmailSettings`.
+- In mock mode, `send_email()` validates the recipient address and explicit `confirmed=True` flag, logs the simulated email metadata (without credentials), and returns `status: "mock_sent"` without contacting any external SMTP server.
+- Even if real SMTP is explicitly enabled via environment variables, `services/email_service.py` blocks sending to `.example`, `example.com`, `.invalid`, and `.test` domains.
+
+## Current Limitations
+
+- **Fictional Sample Data Only:** Data collection currently reads from [`data/sample_posts.json`](data/sample_posts.json); no live LinkedIn login or scraping is implemented.
+- **Rule-Based Extraction & Filtering:** Category classification and US location matching use keyword and regex rules, which may classify ambiguous text conservatively as `"Other"` or non-US.
+- **Single-Email Outreach Only:** Bulk email sending is intentionally not implemented; each email requires individual review and confirmation.
+- **No Persistent Outreach Audit Table Yet:** Simulated email sends are logged via Python `logging` and returned in the API response rather than stored in a separate database table.

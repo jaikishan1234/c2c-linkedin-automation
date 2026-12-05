@@ -52,9 +52,17 @@ class BackendClient:
                 json=json_body,
                 timeout=self.timeout,
             )
+        except requests.Timeout as exc:
+            raise BackendClientError(
+                f"Request to backend at {self.base_url} timed out after {self.timeout:.0f}s."
+            ) from exc
+        except requests.ConnectionError as exc:
+            raise BackendClientError(
+                f"Cannot connect to backend at {self.base_url}. Ensure the FastAPI server is running."
+            ) from exc
         except requests.RequestException as exc:
             raise BackendClientError(
-                f"Unable to reach backend at {self.base_url}: {exc}"
+                f"Backend request failed for {self.base_url}: {exc}"
             ) from exc
 
         if not response.ok:
