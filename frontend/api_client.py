@@ -37,6 +37,7 @@ class BackendClient:
         *,
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> Any:
         url = f"{self.base_url}{path}"
         cleaned_params = (
@@ -44,17 +45,18 @@ class BackendClient:
             if params
             else None
         )
+        effective_timeout = timeout if timeout is not None else self.timeout
         try:
             response = requests.request(
                 method=method,
                 url=url,
                 params=cleaned_params,
                 json=json_body,
-                timeout=self.timeout,
+                timeout=effective_timeout,
             )
         except requests.Timeout as exc:
             raise BackendClientError(
-                f"Request to backend at {self.base_url} timed out after {self.timeout:.0f}s."
+                f"Request to backend at {self.base_url} timed out after {effective_timeout:.0f}s."
             ) from exc
         except requests.ConnectionError as exc:
             raise BackendClientError(
@@ -124,6 +126,7 @@ class BackendClient:
     def run_pipeline(
         self,
         *,
+        source: str = "sample",
         include_keywords: list[str] | None = None,
         exclude_keywords: list[str] | None = None,
         match_all_keywords: bool = False,
@@ -132,13 +135,19 @@ class BackendClient:
     ) -> dict[str, Any]:
         """Trigger POST /api/pipeline/run with a PipelineRunRequest payload."""
         payload: dict[str, Any] = {
+            "source": source,
             "include_keywords": include_keywords or None,
             "exclude_keywords": exclude_keywords or None,
             "match_all_keywords": match_all_keywords,
             "max_age_hours": max_age_hours,
             "us_only": us_only,
         }
-        data = self._request("POST", "/api/pipeline/run", json_body=payload)
+        data = self._request(
+            "POST",
+            "/api/pipeline/run",
+            json_body=payload,
+            timeout=max(self.timeout, 30.0),
+        )
         if not isinstance(data, dict):
             raise BackendClientError("Unexpected response format from pipeline run.")
         return data

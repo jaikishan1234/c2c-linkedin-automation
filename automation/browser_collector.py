@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 from dotenv import load_dotenv
@@ -39,7 +40,7 @@ class BrowserSelectors(BaseModel):
 class BrowserCollectorConfig(BaseModel):
     """Configuration for Playwright Chromium collection."""
 
-    source_url: str = Field(min_length=1)
+    source_url: str = ""
     headless: bool = True
     timeout_ms: int = Field(default=15000, ge=500)
     source_name: str = "browser"
@@ -77,6 +78,14 @@ class BrowserCollectorConfig(BaseModel):
 
 def _validate_permitted_url(url: str) -> str:
     cleaned = url.strip()
+    if not cleaned:
+        raise CollectorError("BROWSER_SOURCE_URL must be configured for browser collection.")
+
+    # Allow local saved HTML files to be specified as a filesystem path or file:// URI.
+    candidate_path = Path(cleaned)
+    if candidate_path.suffix.lower() in {".html", ".htm"} and candidate_path.exists():
+        return candidate_path.resolve().as_uri()
+
     parsed = urlparse(cleaned)
     if parsed.scheme not in {"http", "https", "file"}:
         raise CollectorError(

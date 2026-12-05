@@ -8,6 +8,15 @@ from datetime import datetime, timedelta, timezone
 
 from automation.collector import RawJobPost
 
+DEFAULT_C2C_KEYWORDS: tuple[str, ...] = (
+    "Java Developer C2C",
+    "Bench",
+    "Sales",
+    "W2",
+    "Full-Time",
+    "Hotlist",
+)
+
 US_STATE_CODES = frozenset({
     "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA",
     "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",

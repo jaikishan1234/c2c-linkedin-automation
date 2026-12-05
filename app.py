@@ -42,14 +42,23 @@ def main() -> None:
             st.rerun()
 
         st.divider()
-        st.subheader("Run Sample Pipeline")
+        st.subheader("Run Lead Pipeline")
+        source_choice = st.selectbox(
+            "Data Source",
+            options=["sample", "browser", "linkedin"],
+            index=0,
+            help=(
+                "'sample' loads fictional sample_posts.json; 'browser' reads BROWSER_SOURCE_URL "
+                "(permitted URL or saved HTML); 'linkedin' requires approved API credentials."
+            ),
+        )
         include_raw = st.text_input(
             "Include Keywords (comma-separated)",
-            value="Java, C2C",
+            value="Java Developer C2C, Bench, Sales, W2, Full-Time, Hotlist",
         )
         exclude_raw = st.text_input(
             "Exclude Keywords (comma-separated)",
-            value="No C2C",
+            value="",
         )
         max_age_hours = st.number_input(
             "Max Age (hours)",
@@ -63,6 +72,7 @@ def main() -> None:
         if st.button("Run Pipeline", type="primary", use_container_width=True):
             try:
                 result = client.run_pipeline(
+                    source=source_choice,
                     include_keywords=_parse_keywords(include_raw),
                     exclude_keywords=_parse_keywords(exclude_raw),
                     max_age_hours=float(max_age_hours),
