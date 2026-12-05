@@ -25,6 +25,7 @@ class ExtractedLead(BaseModel):
     job_category: str
     post_url: str | None = None
     location: str | None = None
+    post_content: str | None = None
     posted_at: str | None = None
     is_fictional: bool = False
 
@@ -91,6 +92,7 @@ def extract_lead(post: RawJobPost) -> ExtractedLead:
         job_category=classify_job_category(post.content),
         post_url=extract_post_url(post),
         location=_clean_optional(post.location),
+        post_content=_clean_optional(post.content),
         posted_at=_clean_optional(post.posted_at),
         is_fictional=post.is_fictional,
     )

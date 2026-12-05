@@ -1,15 +1,30 @@
+from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+
 from fastapi import FastAPI
 
+from database.connection import init_db
 from routes.leads import router as leads_router
 from routes.outreach import router as outreach_router
+from routes.pipeline import router as pipeline_router
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Initialize SQLite tables automatically when the application starts."""
+    init_db()
+    yield
+
 
 app = FastAPI(
     title="C2C LinkedIn Automation API",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
-app.include_router(leads_router, prefix="/leads", tags=["leads"])
-app.include_router(outreach_router, prefix="/outreach", tags=["outreach"])
+app.include_router(leads_router, prefix="/api/leads", tags=["leads"])
+app.include_router(pipeline_router, prefix="/api/pipeline", tags=["pipeline"])
+app.include_router(outreach_router, prefix="/api/outreach", tags=["outreach"])
 
 
 @app.get("/health")

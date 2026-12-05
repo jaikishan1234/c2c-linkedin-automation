@@ -1,0 +1,49 @@
+"""FastAPI routes for executing the sample-data lead pipeline."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Body, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from automation.collector import CollectorError
+from database.connection import get_db
+from database.service import DatabaseServiceError, save_leads
+from routes.schemas import PipelineRunRequest, PipelineRunResponse
+from services.pipeline import run_lead_pipeline
+
+router = APIRouter()
+
+
+@router.post("/run", response_model=PipelineRunResponse)
+def execute_pipeline(
+    payload: PipelineRunRequest | None = Body(default=None),
+    db: Session = Depends(get_db),
+) -> PipelineRunResponse:
+    """Run the sample-data collection/filtering/extraction pipeline and persist leads."""
+    config = payload or PipelineRunRequest()
+    try:
+        extracted = run_lead_pipeline(
+            include_keywords=config.include_keywords,
+            exclude_keywords=config.exclude_keywords,
+            match_all_keywords=config.match_all_keywords,
+            max_age_hours=config.max_age_hours,
+            us_only=config.us_only,
+            reference_time=config.reference_time,
+        )
+        saved = save_leads(db, extracted)
+        return PipelineRunResponse(
+            extracted_count=len(extracted),
+            inserted_count=saved.inserted_count,
+            duplicate_count=saved.duplicate_count,
+            inserted_ids=saved.inserted_ids,
+        )
+    except CollectorError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+    except DatabaseServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
