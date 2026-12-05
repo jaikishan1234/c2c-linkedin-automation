@@ -1,4 +1,21 @@
+"""Streamlit dashboard entrypoint for C2C LinkedIn Job Lead Automation."""
+
+from __future__ import annotations
+
 import streamlit as st
+
+from frontend.api_client import BackendClient, BackendClientError
+from frontend.components import (
+    render_filters,
+    render_lead_details,
+    render_lead_table,
+    render_overview,
+)
+
+
+def _parse_keywords(raw: str) -> list[str] | None:
+    items = [part.strip() for part in raw.split(",") if part.strip()]
+    return items if items else None
 
 
 def main() -> None:
@@ -6,8 +23,90 @@ def main() -> None:
         page_title="C2C LinkedIn Automation",
         layout="wide",
     )
+
+    client = BackendClient()
+
     st.title("C2C LinkedIn Automation")
-    st.info("Dashboard scaffold ready. Features will be implemented in upcoming steps.")
+    st.caption("Review collected C2C job leads, filter opportunities, and run the sample pipeline.")
+
+    with st.sidebar:
+        st.header("Backend & Pipeline")
+        is_healthy = client.check_health()
+        if is_healthy:
+            st.success(f"API Connected ({client.base_url})")
+        else:
+            st.error(f"API Offline ({client.base_url})")
+
+        if st.button("Refresh Leads", use_container_width=True):
+            st.rerun()
+
+        st.divider()
+        st.subheader("Run Sample Pipeline")
+        include_raw = st.text_input(
+            "Include Keywords (comma-separated)",
+            value="Java, C2C",
+        )
+        exclude_raw = st.text_input(
+            "Exclude Keywords (comma-separated)",
+            value="No C2C",
+        )
+        max_age_hours = st.number_input(
+            "Max Age (hours)",
+            min_value=1,
+            max_value=720,
+            value=24,
+            step=1,
+        )
+        us_only = st.checkbox("US-based opportunities only", value=True)
+
+        if st.button("Run Pipeline", type="primary", use_container_width=True):
+            try:
+                result = client.run_pipeline(
+                    include_keywords=_parse_keywords(include_raw),
+                    exclude_keywords=_parse_keywords(exclude_raw),
+                    max_age_hours=float(max_age_hours),
+                    us_only=us_only,
+                )
+                st.session_state["pipeline_feedback"] = (
+                    "success",
+                    (
+                        f"Pipeline completed: {result.get('extracted_count', 0)} extracted, "
+                        f"{result.get('inserted_count', 0)} inserted, "
+                        f"{result.get('duplicate_count', 0)} duplicates skipped."
+                    ),
+                )
+                st.rerun()
+            except BackendClientError as exc:
+                st.session_state["pipeline_feedback"] = ("error", str(exc))
+
+    feedback = st.session_state.pop("pipeline_feedback", None)
+    if feedback:
+        level, message = feedback
+        if level == "success":
+            st.success(message)
+        else:
+            st.error(message)
+
+    search, job_category, location = render_filters()
+
+    try:
+        leads = client.fetch_leads(
+            job_category=job_category or None,
+            location=location or None,
+            search=search or None,
+        )
+    except BackendClientError as exc:
+        st.error(
+            f"Could not fetch leads from the FastAPI backend: {exc}. "
+            "Ensure the FastAPI server is running and try clicking Refresh Leads."
+        )
+        return
+
+    render_overview(leads)
+    st.divider()
+    render_lead_table(leads)
+    st.divider()
+    render_lead_details(leads, client)
 
 
 if __name__ == "__main__":

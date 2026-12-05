@@ -1,0 +1,136 @@
+"""HTTP client for communicating with the FastAPI backend."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import requests
+from dotenv import load_dotenv
+
+load_dotenv()
+
+DEFAULT_API_BASE_URL = "http://127.0.0.1:8000"
+
+
+class BackendClientError(Exception):
+    """Raised when the FastAPI backend is unreachable or returns an error."""
+
+
+class BackendClient:
+    """Thin wrapper around FastAPI endpoints for the Streamlit dashboard."""
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        *,
+        timeout: float = 10.0,
+    ) -> None:
+        resolved = base_url or os.getenv("API_BASE_URL") or DEFAULT_API_BASE_URL
+        self.base_url = resolved.rstrip("/")
+        self.timeout = timeout
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+    ) -> Any:
+        url = f"{self.base_url}{path}"
+        cleaned_params = (
+            {k: v for k, v in params.items() if v is not None and v != ""}
+            if params
+            else None
+        )
+        try:
+            response = requests.request(
+                method=method,
+                url=url,
+                params=cleaned_params,
+                json=json_body,
+                timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            raise BackendClientError(
+                f"Unable to reach backend at {self.base_url}: {exc}"
+            ) from exc
+
+        if not response.ok:
+            detail = response.text
+            try:
+                payload = response.json()
+                if isinstance(payload, dict) and "detail" in payload:
+                    detail = str(payload["detail"])
+            except ValueError:
+                pass
+            raise BackendClientError(
+                f"Backend returned HTTP {response.status_code}: {detail}"
+            )
+
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise BackendClientError("Backend returned invalid JSON.") from exc
+
+    def check_health(self) -> bool:
+        """Return True if the FastAPI /health endpoint responds with status ok."""
+        try:
+            data = self._request("GET", "/health")
+            return isinstance(data, dict) and data.get("status") == "ok"
+        except BackendClientError:
+            return False
+
+    def fetch_leads(
+        self,
+        *,
+        job_category: str | None = None,
+        location: str | None = None,
+        search: str | None = None,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Fetch leads from GET /api/leads with optional filters."""
+        data = self._request(
+            "GET",
+            "/api/leads",
+            params={
+                "job_category": job_category,
+                "location": location,
+                "search": search,
+                "limit": limit,
+                "offset": offset,
+            },
+        )
+        items = data.get("items", []) if isinstance(data, dict) else []
+        return list(items)
+
+    def fetch_lead_by_id(self, lead_id: int) -> dict[str, Any]:
+        """Fetch a single lead from GET /api/leads/{lead_id}."""
+        data = self._request("GET", f"/api/leads/{lead_id}")
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format for lead details.")
+        return data
+
+    def run_pipeline(
+        self,
+        *,
+        include_keywords: list[str] | None = None,
+        exclude_keywords: list[str] | None = None,
+        match_all_keywords: bool = False,
+        max_age_hours: float | None = 24,
+        us_only: bool = True,
+    ) -> dict[str, Any]:
+        """Trigger POST /api/pipeline/run with a PipelineRunRequest payload."""
+        payload: dict[str, Any] = {
+            "include_keywords": include_keywords or None,
+            "exclude_keywords": exclude_keywords or None,
+            "match_all_keywords": match_all_keywords,
+            "max_age_hours": max_age_hours,
+            "us_only": us_only,
+        }
+        data = self._request("POST", "/api/pipeline/run", json_body=payload)
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from pipeline run.")
+        return data
