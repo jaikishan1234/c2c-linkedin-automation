@@ -176,3 +176,111 @@ def render_lead_details(leads: list[dict[str, Any]], client: BackendClient) -> N
         height=160,
         disabled=True,
     )
+
+
+def render_email_outreach(leads: list[dict[str, Any]], client: BackendClient) -> None:
+    """Render email template preview, editing, and user-approved sending controls."""
+    st.subheader("Email Preview & Outreach")
+    if not leads:
+        st.caption("Load or run the pipeline to select a lead for email preview.")
+        return
+
+    options: dict[str, int] = {}
+    for lead in leads:
+        lead_id = int(lead["id"])
+        category = _display_value(lead.get("job_category"), "Other")
+        company = _display_value(lead.get("company"), "Unknown Company")
+        recruiter = _display_value(lead.get("recruiter_name"), "Unknown Recruiter")
+        label = f"#{lead_id} — {category} | {company} | {recruiter}"
+        options[label] = lead_id
+
+    col_select, col_sender = st.columns([3, 2])
+    with col_select:
+        selected_label = st.selectbox(
+            "Select lead for outreach",
+            list(options.keys()),
+            key="outreach_lead_select",
+        )
+        selected_id = options[selected_label]
+    with col_sender:
+        sender_name = st.text_input(
+            "Sender Name",
+            key="outreach_sender_name",
+            placeholder="Your Name / Consulting Team",
+        )
+
+    if st.session_state.get("outreach_loaded_lead_id") != selected_id:
+        try:
+            preview = client.preview_email(
+                lead_id=selected_id,
+                sender_name=sender_name.strip() or None,
+            )
+            st.session_state["outreach_loaded_lead_id"] = selected_id
+            st.session_state["outreach_recipient"] = preview.get("recipient_email") or ""
+            st.session_state["outreach_is_valid_recipient"] = bool(
+                preview.get("is_valid_recipient", False)
+            )
+            st.session_state["outreach_subject"] = preview.get("subject", "")
+            st.session_state["outreach_body"] = preview.get("body", "")
+            st.session_state["outreach_confirmed"] = False
+        except BackendClientError as exc:
+            st.error(f"Could not generate email preview: {exc}")
+            return
+
+    if st.button("Regenerate Preview from Template", key="outreach_regen_btn"):
+        try:
+            preview = client.preview_email(
+                lead_id=selected_id,
+                sender_name=sender_name.strip() or None,
+            )
+            st.session_state["outreach_recipient"] = preview.get("recipient_email") or ""
+            st.session_state["outreach_is_valid_recipient"] = bool(
+                preview.get("is_valid_recipient", False)
+            )
+            st.session_state["outreach_subject"] = preview.get("subject", "")
+            st.session_state["outreach_body"] = preview.get("body", "")
+            st.session_state["outreach_confirmed"] = False
+        except BackendClientError as exc:
+            st.error(f"Could not regenerate email preview: {exc}")
+
+    recipient = st.session_state.get("outreach_recipient", "")
+    is_valid_recipient = bool(st.session_state.get("outreach_is_valid_recipient", False))
+
+    if not recipient:
+        st.warning("Recruiter email is missing for this lead. Sending is disabled.")
+    elif not is_valid_recipient:
+        st.warning(f"Recruiter email '{recipient}' is invalid. Sending is disabled.")
+    else:
+        st.info(f"Recipient: **{recipient}**")
+
+    edited_subject = st.text_input("Email Subject", key="outreach_subject")
+    edited_body = st.text_area("Email Body", key="outreach_body", height=220)
+
+    with st.expander("Rendered Email Preview", expanded=True):
+        st.markdown(f"**To:** {_display_value(recipient, 'No valid recipient')}")
+        st.markdown(f"**Subject:** {_display_value(edited_subject)}")
+        st.text(edited_body)
+
+    confirmed = st.checkbox(
+        "I have reviewed this email and confirm sending.",
+        key="outreach_confirmed",
+    )
+
+    can_send = bool(
+        is_valid_recipient
+        and edited_subject.strip()
+        and edited_body.strip()
+        and confirmed
+    )
+
+    if st.button("Send Email", type="primary", disabled=not can_send, key="outreach_send_btn"):
+        try:
+            result = client.send_outreach_email(
+                recipient_email=recipient,
+                subject=edited_subject,
+                body=edited_body,
+                confirmed=True,
+            )
+            st.success(result.get("message", "Email processed."))
+        except BackendClientError as exc:
+            st.error(f"Email send failed: {exc}")

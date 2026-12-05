@@ -6,6 +6,7 @@ import streamlit as st
 
 from frontend.api_client import BackendClient, BackendClientError
 from frontend.components import (
+    render_email_outreach,
     render_filters,
     render_lead_details,
     render_lead_table,
@@ -107,6 +108,8 @@ def main() -> None:
     render_lead_table(leads)
     st.divider()
     render_lead_details(leads, client)
+    st.divider()
+    render_email_outreach(leads, client)
 
 
 if __name__ == "__main__":

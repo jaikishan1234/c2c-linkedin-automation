@@ -79,3 +79,42 @@ class PipelineRunResponse(BaseModel):
     inserted_count: int
     duplicate_count: int
     inserted_ids: list[int]
+
+
+class EmailPreviewRequest(BaseModel):
+    """Request payload for rendering an email preview from a lead or custom fields."""
+
+    lead_id: int | None = None
+    recruiter_name: str | None = None
+    recruiter_email: str | None = None
+    job_category: str | None = None
+    location: str | None = None
+    sender_name: str | None = None
+
+
+class EmailPreviewResponse(BaseModel):
+    """Rendered email subject and body with recipient validation status."""
+
+    subject: str
+    body: str
+    recipient_email: str | None = None
+    is_valid_recipient: bool
+
+
+class EmailSendRequest(BaseModel):
+    """Explicitly confirmed single-recipient email send request."""
+
+    recipient_email: str | None = None
+    subject: str = Field(min_length=1)
+    body: str = Field(min_length=1)
+    confirmed: bool = False
+
+
+class EmailSendResponse(BaseModel):
+    """Result of a simulated or SMTP-dispatched email."""
+
+    status: str
+    mode: str
+    recipient: str
+    subject: str
+    message: str

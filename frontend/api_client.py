@@ -134,3 +134,39 @@ class BackendClient:
         if not isinstance(data, dict):
             raise BackendClientError("Unexpected response format from pipeline run.")
         return data
+
+    def preview_email(
+        self,
+        *,
+        lead_id: int,
+        sender_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Generate an email subject/body preview via POST /api/outreach/preview."""
+        payload: dict[str, Any] = {
+            "lead_id": lead_id,
+            "sender_name": sender_name or None,
+        }
+        data = self._request("POST", "/api/outreach/preview", json_body=payload)
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from email preview.")
+        return data
+
+    def send_outreach_email(
+        self,
+        *,
+        recipient_email: str,
+        subject: str,
+        body: str,
+        confirmed: bool,
+    ) -> dict[str, Any]:
+        """Send (mock by default) a confirmed email via POST /api/outreach/send."""
+        payload: dict[str, Any] = {
+            "recipient_email": recipient_email,
+            "subject": subject,
+            "body": body,
+            "confirmed": confirmed,
+        }
+        data = self._request("POST", "/api/outreach/send", json_body=payload)
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from email send.")
+        return data
