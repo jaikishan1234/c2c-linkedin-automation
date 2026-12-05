@@ -97,3 +97,15 @@ def load_sample_posts(
     """Load and validate sample posts from JSON."""
     path = Path(source_path) if source_path is not None else DEFAULT_SAMPLE_POSTS_PATH
     return SamplePostCollector(source_path=path, skip_invalid=skip_invalid).collect()
+
+
+def get_collector(source: str = "sample") -> PostCollector:
+    """Return a configured PostCollector; defaults to SamplePostCollector."""
+    normalized = source.strip().lower()
+    if normalized == "browser":
+        from automation.browser_collector import BrowserCollectorConfig, BrowserPostCollector
+
+        return BrowserPostCollector(BrowserCollectorConfig.from_env())
+    if normalized in {"sample", ""}:
+        return SamplePostCollector()
+    raise CollectorError(f"Unsupported collector source: '{source}'")
