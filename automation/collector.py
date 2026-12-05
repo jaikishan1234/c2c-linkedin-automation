@@ -106,6 +106,10 @@ def get_collector(source: str = "sample") -> PostCollector:
         from automation.browser_collector import BrowserCollectorConfig, BrowserPostCollector
 
         return BrowserPostCollector(BrowserCollectorConfig.from_env())
+    if normalized == "linkedin":
+        from automation.linkedin_collector import LinkedInPostCollector
+
+        return LinkedInPostCollector()
     if normalized in {"sample", ""}:
         return SamplePostCollector()
     raise CollectorError(f"Unsupported collector source: '{source}'")

@@ -159,6 +159,17 @@ Run a specific test file (e.g., end-to-end integration tests):
 - In mock mode, `send_email()` validates the recipient address and explicit `confirmed=True` flag, logs the simulated email metadata (without credentials), and returns `status: "mock_sent"` without contacting any external SMTP server.
 - Even if real SMTP is explicitly enabled via environment variables, `services/email_service.py` blocks sending to `.example`, `example.com`, `.invalid`, and `.test` domains.
 
+## LinkedIn Integration Status
+
+`automation/linkedin_collector.py` provides `LinkedInPostCollector` (implementing `PostCollector`) and `LinkedInProviderAdapter` as an authorization-ready adapter. **No live LinkedIn scraping, browser login automation, or unapproved API endpoints are implemented.**
+
+To enable live LinkedIn collection later without changing filtering, extraction, database, or dashboard code, the internship company will need to provide:
+
+1. **Approved Provider / Integration Method:** Name of the authorized LinkedIn API or approved data provider (`LINKEDIN_PROVIDER`).
+2. **Base Endpoint & Documentation:** Approved API base URL (`LINKEDIN_API_BASE_URL`), endpoint paths, and response schema.
+3. **Credentials & Scopes:** Either an OAuth access token (`LINKEDIN_ACCESS_TOKEN`) or client credentials (`LINKEDIN_CLIENT_ID` and `LINKEDIN_CLIENT_SECRET`) with approved read permissions.
+4. **Provider Adapter Implementation:** A concrete `LinkedInProviderAdapter` matching the company's approved API contract.
+
 ## Current Limitations
 
 - **Fictional Sample Data Only:** Data collection currently reads from [`data/sample_posts.json`](data/sample_posts.json); no live LinkedIn login or scraping is implemented.

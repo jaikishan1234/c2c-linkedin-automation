@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -62,8 +63,9 @@ class LeadImportResponse(BaseModel):
 
 
 class PipelineRunRequest(BaseModel):
-    """Optional configuration overrides for executing the sample-data pipeline."""
+    """Optional configuration overrides for executing the lead pipeline."""
 
+    source: Literal["sample", "browser", "linkedin"] = "sample"
     include_keywords: list[str] | None = None
     exclude_keywords: list[str] | None = None
     match_all_keywords: bool = False

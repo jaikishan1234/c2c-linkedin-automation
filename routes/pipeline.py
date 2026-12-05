@@ -23,6 +23,7 @@ def execute_pipeline(
     config = payload or PipelineRunRequest()
     try:
         extracted = run_lead_pipeline(
+            source=config.source,
             include_keywords=config.include_keywords,
             exclude_keywords=config.exclude_keywords,
             match_all_keywords=config.match_all_keywords,
