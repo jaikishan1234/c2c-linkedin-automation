@@ -1,0 +1,270 @@
+# C2C LinkedIn Job Lead Automation — Project Plan
+
+**Primary Source of Truth:** `docs/C2C_project_documentation.pdf` (Sections 1–8, Pages 1–11)  
+**Target Stack (Preserved):** Python 3.13, FastAPI, Streamlit, SQLite, SQLAlchemy, Playwright  
+**Review Scope:** Read-only architectural alignment. No application code was modified, and no tests, browser launches, or external integrations were executed.
+
+---
+
+## Source-of-Truth & Engineering Governance
+
+1. **Primary Source of Truth:** All functional requirements, data schemas, filtering rules, and workflows are governed by `docs/C2C_project_documentation.pdf`.
+2. **Company Requirements vs. Engineering Decisions:**
+   - **Company Requirements (PDF):** Defined by the PDF specification (Playwright Chromium scraping via `session.json`, C2C exclusion rules, US/24h filtering, multi-candidate profiles, AI resume tailoring, MS Word COM PDF compilation, Gmail SMTP/IMAP, threaded follow-ups, HTML analytics, batch mode).
+   - **Engineering Decisions (Preserved Stack & Guardrails):**
+     - Preserve **FastAPI + Streamlit + SQLite/SQLAlchemy** instead of rewriting into the PDF's CLI menu (`main.py`) and flat CSVs (`recruiters.csv`, `email_sent_history.csv`), as they provide equivalent or stronger functionality.
+     - Keep `EMAIL_MOCK_MODE=true` and `SMTP_ENABLED=false` by default; require explicit user confirmation before real email dispatch.
+     - Keep `W2` exclusion configurable per candidate/pipeline request rather than a hardcoded blanket exclusion unless explicitly specified in a candidate's `exclusion_keywords`.
+     - Do not expose `.env`, `session.json`, API keys, Gmail App Passwords, or candidate PII in Git or logs.
+3. **Known Contradictions (Explicitly Tracked, Not Silently Resolved):**
+   - **LinkedIn Collection:** PDF Section 5.1 specifies Playwright Chromium scraping of `linkedin.com` using `session.json`, whereas existing `automation/browser_collector.py` blocks `linkedin.com` and `automation/linkedin_collector.py` assumes an API/provider adapter. Official LinkedIn API is **not** a company requirement; live Playwright LinkedIn collection remains gated on explicit company authorization and LinkedIn ToS/account prerequisites.
+   - **Inclusion vs. Exclusion Keywords:** Existing `services/filtering.py` (`DEFAULT_C2C_KEYWORDS`) includes `"Bench"`, `"Sales"`, `"W2"`, `"Full-Time"`, and `"Hotlist"`, whereas PDF Sections 1, 5.1, and 8.1 explicitly exclude `"hotlist"`, `"fulltime"`, `"available consultants"`, `"Bench"`, `"on my bench"`, `"candidate available"`, and `"marketing my consultant"`.
+   - **Word COM Cleanup:** PDF Section 5.3 specifies `taskkill /f /im winword.exe`, which terminates all Word processes on the host; our engineering decision is to prefer graceful COM `Quit()` under `lock_util.py` and flag any forced process termination as a destructive host risk.
+
+---
+
+## Phase 1: Existing Foundation — Completed (Initial Assignment Baseline)
+
+- **Current Implementation Status:** `COMPLETE` (initial assignment code exists on disk; test execution was not run during this read-only review).
+- **PDF Reference:** Section 1 (Executive Summary, p. 1), Section 2 (System Architecture & Flow, p. 2), Section 3 (Component Layout, p. 3) — adapted from CLI + CSV to FastAPI + Streamlit + SQLite.
+- **Company Requirements vs. Engineering Decisions:**
+  - *Company:* Modular pipeline separating collection, filtering, storage, outreach, and UI/orchestration.
+  - *Engineering Decision:* Retain FastAPI (`main.py`, `routes/`), Streamlit (`app.py`, `frontend/`), SQLite + SQLAlchemy (`database/`), and `PostCollector` abstractions (`automation/collector.py`).
+- **Objectives:** Preserve working decoupled services, API endpoints (`/health`, `/api/leads`, `/api/pipeline/run`, `/api/outreach/preview`, `/api/outreach/send`), and mock-default email safety.
+- **Files to Create or Modify:** None.
+- **Dependencies:** Existing `requirements.txt` (`fastapi`, `uvicorn`, `streamlit`, `playwright`, `pandas`, `SQLAlchemy`, `pydantic`, `pydantic-settings`, `python-dotenv`, `requests`, `email-validator`, `Jinja2`, `pytest`).
+- **Implementation Tasks:**
+  - Keep `SamplePostCollector` (`data/sample_posts.json`) operational for offline development and regression testing.
+  - Maintain backward compatibility for existing API schemas and Streamlit views.
+- **Acceptance Criteria:** Existing endpoints, Streamlit dashboard, and `pytest` suite remain intact.
+- **Testing Requirements:** Execute existing `pytest` suite prior to modifying code in subsequent phases.
+- **External Blockers:** None.
+
+---
+
+## Phase 2: LinkedIn Ingestion and Authentication
+
+- **Current Implementation Status:** `MISSING` for documented Playwright LinkedIn flow (`automation/browser_collector.py` explicitly blocks `linkedin.com`; `automation/linkedin_collector.py` is an unimplemented API/provider stub).
+- **PDF Reference:** Section 3 (`linkedin_login.py`, `linkedin_scraper.py`, `session.json`, p. 3), Section 5.1 (The LinkedIn Scraper Engine, p. 5), Section 6.2 (`LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD`, p. 9), Section 7.1 (First-Time Authentication Setup, p. 9).
+- **Company Requirements vs. Engineering Decisions:**
+  - *Company:* Use Playwright Chromium with a headful first-time login (`linkedin_login.py`) where the operator completes credentials/CAPTCHAs/2FA and saves cookies/local storage to `session.json` upon reaching the LinkedIn home feed; run subsequent searches headlessly using `session.json`, scrolling 6 times, clicking `"See more"`, and using the Three-Dots Clipboard Interceptor (`button[aria-label*='control menu for post']` -> `"Copy link"` -> `navigator.clipboard.readText()`) to capture clean post URLs. Official LinkedIn API integration is **not** required by the PDF.
+  - *Engineering Decision:* Keep `BrowserPostCollector` isolated for generic permitted URLs; implement the PDF's Playwright LinkedIn flow in dedicated modules behind explicit authorization/configuration checks; keep `LinkedInPostCollector` optional if a third-party/API feed is ever supplied.
+- **Objectives:** Implement the PDF's Playwright Chromium LinkedIn authentication (`session.json`) and scraping engine (`RawJobPost` output) while respecting access/authorization boundaries.
+- **Files to Create or Modify:**
+  - Create `automation/linkedin_login.py` (headful session setup saving `session.json`).
+  - Create `automation/linkedin_scraper.py` (headless Playwright search, scroll, `"See more"`, clipboard URL interceptor, `mailto:`/text extraction).
+  - Modify `automation/collector.py` (wire `source="linkedin"` to the Playwright collector when authorized/configured).
+  - Update `.gitignore` (ensure `session.json` is ignored) and `.env.example` (document `LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD` without real secrets).
+- **Dependencies:** `playwright>=1.40.0` (installed), Chromium binaries (`playwright install`).
+- **Implementation Tasks:**
+  1. Implement headful login helper that opens LinkedIn, allows manual credential/2FA/CAPTCHA completion, detects the home feed global nav, and persists `session.json`.
+  2. Implement headless Playwright scraper using `session.json` to query `"<Role> + C2C -hotlist -fulltime -\"available consultants\" -Bench"` with `geoUrn=103644278`, past 24h, sorted by date.
+  3. Implement 6-scroll pagination, `"See more"` expansion, and Three-Dots Clipboard Interceptor with query-parameter stripping.
+  4. Map scraped cards to `RawJobPost` for downstream filtering/extraction.
+- **Acceptance Criteria:**
+  - `session.json` is created via headful login and reused headlessly without storing plaintext passwords in code or logs.
+  - Scraped posts normalize into `RawJobPost` and flow into the existing pipeline.
+- **Testing Requirements:** Unit tests with mocked Playwright `Page`/`BrowserContext` verifying query construction, clipboard URL cleaning, and missing/expired `session.json` error handling.
+- **Unresolved Access & Authorization Prerequisites (Blockers):**
+  - Explicit company authorization to automate LinkedIn via Playwright under the operator's account (LinkedIn ToS/anti-automation risk).
+  - Valid LinkedIn account credentials (`LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD`) and manual operator completion of initial 2FA/CAPTCHA for `session.json`.
+
+---
+
+## Phase 3: Strict C2C Filtering
+
+- **Current Implementation Status:** `NEEDS CHANGE` (`services/filtering.py` includes `"Bench"`, `"Sales"`, `"W2"`, `"Full-Time"`, `"Hotlist"` in `DEFAULT_C2C_KEYWORDS`; `app.py` pre-fills them as Include Keywords; `is_us_location()` only checks `post.location` and misses `"Noida"` and comma-less states).
+- **PDF Reference:** Section 1 (Goal 2: Strict Filtering, p. 1), Section 5.1 (Step 2 & Step 5: `matches_strict_filter` & `is_usa_job`, p. 5), Section 8.1 (`exclusion_keywords`, p. 10).
+- **Company Requirements vs. Engineering Decisions:**
+  - *Company:* Exclude bench-marketing spam (`"hotlist"`, `"on my bench"`, `"candidate available"`, `"marketing my consultant"`, `"available consultants"`, `"Bench"`, `"fulltime"`), reject `NON_USA_INDICATORS` (e.g., Pune, Noida, India, Canada), require US indicators (major US cities, state abbreviations like `Dallas, TX`, or explicit US terms), filter to past 24 hours, and exclude domain-mismatched job titles (e.g., DevOps, QA, Salesforce for a developer profile).
+  - *Engineering Decision:* Keep `W2` exclusion configurable per candidate/pipeline request (do **not** hardcode a blanket `W2` exclusion without explicit candidate requirements). Preserve `filter_posts()` function signature compatibility.
+- **Objectives:** Align `services/filtering.py` and Streamlit defaults with the PDF's strict C2C, US-location, 24-hour, and domain-mismatch rules.
+- **Files to Create or Modify:**
+  - Modify `services/filtering.py`.
+  - Modify `app.py` (update sidebar default include/exclude keyword inputs).
+  - Modify `routes/schemas.py` and `routes/pipeline.py` (accept optional `target_roles` / `domain_exclusions`).
+- **Dependencies:** None.
+- **Implementation Tasks:**
+  1. Separate C2C inclusion keywords from `DEFAULT_EXCLUDE_KEYWORDS` (`"hotlist"`, `"on my bench"`, `"candidate available"`, `"marketing my consultant"`, `"available consultants"`, `"bench"`, `"fulltime"`, `"full-time"`).
+  2. Keep `W2` in per-candidate/request `exclusion_keywords` rather than a hardcoded global exclusion.
+  3. Implement domain-mismatch check (`matches_strict_filter` equivalent) inspecting job title/leading lines against target role domains.
+  4. Update `is_us_location()` to add `"noida"` and additional `NON_USA_INDICATORS`, support major US cities and comma-less state abbreviations, and inspect `post.content` when `post.location` is `None`.
+  5. Extend `parse_post_datetime()` to handle relative LinkedIn age strings (e.g., `"3h"`, `"1d"`) alongside ISO-8601.
+- **Acceptance Criteria:** Bench-marketing posts, hotlists, non-US posts, >24h posts, and mismatched-domain posts are filtered out deterministically.
+- **Testing Requirements:** Expand `tests/test_filtering.py` for bench exclusions, domain mismatch, configurable `W2` handling, content-fallback US location, and relative timestamps.
+- **External Blockers:** None.
+
+---
+
+## Phase 4: Recruiter Extraction Improvements
+
+- **Current Implementation Status:** `PARTIAL` (`services/extraction.py` extracts email and URL via regex/explicit fields, but lacks `mailto:` priority, `/in/` recruiter name fallback, URL query-param stripping, and `JD_KEYWORDS` extraction).
+- **PDF Reference:** Section 4.1 (`recruiter_name` from `/in/`, `recruiter_email`, `post_url`, p. 4), Section 5.1 (Step 4: Email Extraction, p. 5), Section 5.2 (Dynamic Hooking `JD_KEYWORDS`, p. 6).
+- **Company Requirements vs. Engineering Decisions:**
+  - *Company:* Check `mailto:` links first, then apply `[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`; extract `recruiter_name` from `/in/` profile links; clean query params from `post_url`; scan `job_description` against 60+ `JD_KEYWORDS` to select top 3 matches.
+  - *Engineering Decision:* Keep extraction decoupled in `services/extraction.py` and never invent missing fields.
+- **Objectives:** Improve contact extraction fidelity and provide top-3 `JD_KEYWORDS` for email personalization.
+- **Files to Create or Modify:**
+  - Modify `services/extraction.py`.
+  - Modify `routes/schemas.py` (optional `jd_keywords` field in preview/lead responses).
+- **Dependencies:** `beautifulsoup4>=4.12.0` (PDF Section 6.1, p. 8 — add to `requirements.txt` if HTML/mailto parsing is performed outside Playwright).
+- **Implementation Tasks:**
+  1. Prioritize `mailto:` links before regex in `extract_email()`.
+  2. Strip query parameters from `post_url` in `extract_post_url()`.
+  3. Add `/in/<slug>` fallback parsing for `recruiter_name` when explicit name is absent.
+  4. Implement `JD_KEYWORDS` (60+ tech terms) scanner returning top 3 matched keywords per job description.
+- **Acceptance Criteria:** Normalized `post_url`s, accurate email/`mailto:` extraction, and deterministic top-3 `JD_KEYWORDS` output.
+- **Testing Requirements:** Expand `tests/test_extraction.py` covering `mailto:` priority, query-param stripping, `/in/` name parsing, and `JD_KEYWORDS` matching.
+- **External Blockers:** None.
+
+---
+
+## Phase 5: Candidate Management
+
+- **Current Implementation Status:** `MISSING` (only `sender_name` in `EmailSettings` / `app.py`).
+- **PDF Reference:** Section 3 (`client_config.py`, `clients/`, p. 3), Section 8.1 (Adding a New Client Candidate: `CANDIDATE_ROLES` and `CLIENTS`, pp. 10–11).
+- **Company Requirements vs. Engineering Decisions:**
+  - *Company:* Support multiple client candidates with `primary_role`, `search_roles`, `exclusion_keywords`, `name`, `email`, `phone`, `linkedin`, `location`, `relocation`, `work_auth`, `availability`, `experience`, and `resume_candidates` under `clients/`.
+  - *Engineering Decision:* Store candidate profiles in SQLite (`Candidate` table) managed via FastAPI + Streamlit rather than editing Python dicts in `client_config.py` (with optional import/sync from `client_config.py` if needed).
+- **Objectives:** Provide multi-candidate profile CRUD, role/exclusion configuration, and resume template association.
+- **Files to Create or Modify:**
+  - Modify `database/models.py` and `database/service.py`.
+  - Create `routes/candidates.py`; register in `main.py` and `routes/schemas.py`.
+  - Modify `frontend/api_client.py` and `frontend/components.py`.
+  - Create `clients/.gitkeep` and update `.gitignore` to exclude `clients/*.docx` and `clients/*.pdf`.
+- **Dependencies:** SQLAlchemy, Pydantic (installed).
+- **Implementation Tasks:**
+  1. Add `Candidate` ORM model matching all PDF Section 8.1 fields (`slug`, `name`, `email`, `phone`, `linkedin`, `location`, `relocation`, `work_auth`, `availability`, `experience`, `primary_role`, `search_roles`, `exclusion_keywords`, `resume_candidates`, `customizer_key`).
+  2. Implement `/api/candidates` CRUD endpoints with resume path validation.
+  3. Add Streamlit candidate management & active-candidate selector in sidebar.
+- **Acceptance Criteria:** Multiple candidates can be configured, validated, and selected for filtering/outreach without committing candidate PII or resumes.
+- **Testing Requirements:** Unit and API tests for candidate CRUD and missing-resume validation.
+- **External Blockers:** None (test with fictional/placeholder candidate profiles).
+
+---
+
+## Phase 6: Database and Outreach History
+
+- **Current Implementation Status:** `PARTIAL` (`Lead` table in `database/models.py` handles lead storage and `post_url`/`post_id` dedup; `email_sent_history` equivalent and status/threading fields are missing).
+- **PDF Reference:** Section 4.1 (`recruiters.csv` schema, pp. 3–4), Section 4.2 (`email_sent_history.csv` schema, pp. 4–5).
+- **Company Requirements vs. Engineering Decisions:**
+  - *Company:* Track `email_sent_status` (`pending`, `sent`, `failed`, `mismatched_role`), `role`, `candidate`, `subject`, `message_id`, `followup_count`, `last_followup_at`, `replied`, and deduplicate outreach by recruiter email per candidate.
+  - *Engineering Decision:* Implement these schemas as SQLite tables (`OutreachHistory` + `Lead` extensions) rather than flat CSVs, with an idempotent startup migration helper so existing `c2c_leads.db` data is preserved.
+- **Objectives:** Persist full outreach lifecycle state, enable per-candidate deduplication, and safely migrate existing SQLite databases.
+- **Files to Create or Modify:**
+  - Modify `database/models.py` (add `OutreachHistory`; add nullable `role` and `email_sent_status` to `Lead`).
+  - Create `database/migrations.py` and call from `database/connection.py:init_db()`.
+  - Modify `database/service.py`, `routes/outreach.py`, `routes/schemas.py`.
+- **Safe SQLite Migration Strategy:**
+  - `init_db()` calls `Base.metadata.create_all()` for new tables (`candidates`, `outreach_history`), then inspects `PRAGMA table_info(leads)` and runs idempotent `ALTER TABLE leads ADD COLUMN ...` statements for missing columns inside a transaction—preserving all existing rows.
+- **Dependencies:** SQLAlchemy, SQLite (installed).
+- **Implementation Tasks:**
+  1. Add `OutreachHistory` model (`lead_id`, `candidate_id`, `recruiter_name`, `recruiter_email`, `role`, `post_url`, `email_sent_status`, `timestamp`, `subject`, `message_id`, `followup_count`, `last_followup_at`, `replied`).
+  2. Implement per-candidate + `recruiter_email` deduplication query before dispatch.
+  3. Record outreach events (`mock_sent`, `sent`, `failed`) with `message_id`.
+- **Acceptance Criteria:** Legacy `c2c_leads.db` migrates without data loss; duplicate outreach per `(candidate, recruiter_email)` is blocked; `message_id` and statuses persist.
+- **Testing Requirements:** Migration tests on a pre-existing `leads`-only DB, per-candidate dedup tests, and outreach history CRUD tests.
+- **External Blockers:** None.
+
+---
+
+## Phase 7: Gmail Integration (SMTP, Templates, Attachments & Approval)
+
+- **Current Implementation Status:** `PARTIAL` (`services/email_service.py` has mock-default sending, `confirmed=True` gate, placeholder domain blocking, and `starttls()` on port 587; lacks port 465 SSL fallback, CC/BCC, `Message-ID` return, PDF attachments, filename sanitization, 3s throttling, and dynamic JD hooks).
+- **PDF Reference:** Section 2 (Sequence Diagram, p. 2), Section 5.2 (`gmail_sender.py`, p. 6), Section 6.2 (`GMAIL_EMAIL`, `GMAIL_APP_PASSWORD`, p. 9).
+- **Company Requirements vs. Engineering Decisions:**
+  - *Company:* Connect to `smtp.gmail.com:587` (`STARTTLS`) with fallback to `smtp.gmail.com:465` (`SSL`), authenticate via `.env` Gmail App Password, build dynamic JD keyword hooks, attach customized PDF with timestamped ASCII-sanitized filename (`CandidateName_Resume_<ts>.pdf`), CC candidate/lead & BCC admin, enforce 3-second delay between sends, and capture `Message-ID`.
+  - *Engineering Decision:* Keep `EMAIL_MOCK_MODE=true` and `SMTP_ENABLED=false` as defaults; preserve explicit `confirmed=True` approval in UI/API.
+- **Objectives:** Complete Gmail SMTP dispatch, dynamic hooking, and MIME attachment handling safely.
+- **Files to Create or Modify:**
+  - Modify `services/email_service.py` and `services/email_templates.py`.
+  - Modify `routes/outreach.py`, `routes/schemas.py`, `frontend/api_client.py`, `frontend/components.py`.
+  - Modify `.env.example` (`GMAIL_EMAIL`, `GMAIL_APP_PASSWORD`, `ADMIN_BCC_EMAIL`).
+- **Dependencies:** Python stdlib `smtplib`, `email.message.EmailMessage`, `email.utils.make_msgid`, `time`.
+- **Implementation Tasks:**
+  1. Add `smtp.gmail.com:587` STARTTLS -> `465` `SMTP_SSL` fallback.
+  2. Generate/capture `Message-ID` and return it in `EmailSendResult`.
+  3. Add MIME PDF attachment support with ASCII filename sanitization and timestamp suffix.
+  4. Add optional `cc`/`bcc` headers and configurable 3-second inter-send delay.
+  5. Update `email_templates.py` to render top-3 `JD_KEYWORDS` hooks and candidate profile details.
+- **Acceptance Criteria:** Mock mode remains default; real SMTP path supports 587/465 fallback, sanitized PDF attachments, CC/BCC, and `Message-ID` persistence.
+- **Testing Requirements:** Expand `tests/test_email.py` with mocked `SMTP`/`SMTP_SSL` verifying fallback, attachment sanitization, `Message-ID`, CC/BCC, and confirmation/placeholder guards.
+- **External Blockers:** Gmail account with 2-Step Verification and App Password (`GMAIL_EMAIL`, `GMAIL_APP_PASSWORD`) for live SMTP verification.
+
+---
+
+## Phase 8: AI Resume Customization and DOCX/PDF Processing
+
+- **Current Implementation Status:** `MISSING`.
+- **PDF Reference:** Section 3 (`resume_customizer.py`, `safi_customizer.py`, `lock_util.py`, `scratch/`, p. 3), Section 5.3 (Document Processing & AI Resume Customizer, pp. 6–7), Section 6.1–6.2 (Dependencies & AI Keys, pp. 8–9), Section 8.2 (Customizing Resume Parsing, p. 11).
+- **Company Requirements vs. Engineering Decisions:**
+  - *Company:* Convert PDF->DOCX (`pdf2docx`) if needed; extract summary, project experience, and skills; call Gemini (primary), OpenRouter/Groq (fallbacks) for structured JSON (`rewritten_summary`, `rewritten_paragraphs`, `rewritten_skills`) weaving JD technologies 2–3x per project while maintaining historical context; rewrite DOCX runs node-by-node preserving styles; compile DOCX->PDF via `docx2pdf` (Windows MS Word COM) protected by `lock_util.py`.
+  - *Engineering Decision:* Strictly enforce **no fabrication** of candidate employers, titles, dates, or unverified experience in prompts. Replace destructive global `taskkill /f /im winword.exe` with graceful COM `Quit()` and gate Word COM behind a capability flag so the app degrades cleanly when MS Word is absent.
+- **Objectives:** Implement style-preserving AI resume customization and safe Windows PDF compilation.
+- **Files to Create or Modify:**
+  - Create `services/llm_client.py`, `services/resume_customizer.py`, `services/lock_util.py`, `services/customizers/__init__.py`.
+  - Create `scratch/.gitkeep` and ignore `scratch/*` in `.gitignore`.
+  - Update `requirements.txt` (`python-docx>=1.0.0`, `pdf2docx>=0.5.6`, `docx2pdf>=0.1.8`, `pypdf>=3.17.0`).
+- **Dependencies:** `python-docx`, `pdf2docx`, `docx2pdf`, `pypdf`, `requests`; **Windows OS + licensed Microsoft Word** (PDF Section 6.1, p. 8).
+- **Implementation Tasks:**
+  1. **Verify LLM Model Availability First:** Query/verify live availability and JSON support for configured `GEMINI_MODEL`, `OPENROUTER_MODEL`, and `GROQ_MODEL` (PDF p. 9) before locking defaults.
+  2. Implement `llm_client.py` with Gemini -> OpenRouter -> Groq fallback chain and anti-fabrication prompt constraints.
+  3. Implement DOCX/PDF extraction, run-level XML text replacement preserving fonts/colors/styles, and `lock_util.py`-synchronized `docx2pdf` conversion to `scratch/`.
+  4. Support per-candidate customizer hook dispatch (PDF Section 8.2, p. 11).
+- **Acceptance Criteria:** Tailored resumes preserve DOCX styling and factual history, fallbacks work on provider failure, and `scratch/` temp files are cleaned up.
+- **Testing Requirements:** Unit tests with mocked LLM JSON responses verifying run-style preservation, fallback order, and graceful error when MS Word COM is unavailable.
+- **External Blockers:** Valid `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY` (and model verification); licensed Microsoft Word on Windows for `docx2pdf`.
+
+---
+
+## Phase 9: Threaded Follow-Ups and IMAP Reply Synchronization
+
+- **Current Implementation Status:** `MISSING`.
+- **PDF Reference:** Section 2 (IMAP flow, p. 2), Section 5.4 (`followup_sender.py`, p. 7), Section 5.5 (`imap_reply_detector.py`, pp. 7–8).
+- **Company Requirements vs. Engineering Decisions:**
+  - *Company:* Connect to `imap.gmail.com:993` SSL (`INBOX` read-only), search `SINCE DD-Mon-YYYY` from oldest unreplied email (default 30 days), fetch headers in batches of 100 (`email.message_from_bytes`), mark `replied = 1`; send follow-ups for `sent`, `followup_count == 0`, `replied == 0`, `>= 7` days old with `In-Reply-To`, `References`, `"Re: "` subject, OpenRouter 1–2 sentence value prop, and re-attached resume.
+  - *Engineering Decision:* Expose via FastAPI endpoints and Streamlit UI buttons while keeping mock-mode/confirmation safeguards on follow-up sends.
+- **Objectives:** Automate reply tracking and threaded follow-up generation.
+- **Files to Create or Modify:**
+  - Create `services/imap_reply_detector.py` and `services/followup_service.py`.
+  - Modify `routes/outreach.py`, `routes/schemas.py`, `frontend/api_client.py`, `frontend/components.py`.
+- **Dependencies:** Python stdlib `imaplib`, `email`; OpenRouter/LLM client (Phase 8); Gmail SMTP & `OutreachHistory` (Phases 6–7).
+- **Implementation Tasks:**
+  1. Implement read-only IMAP SSL sync with 100-header batching and `OutreachHistory.replied` updates.
+  2. Implement follow-up eligibility query, `In-Reply-To`/`References` header construction, OpenRouter value-prop generation (with template fallback), and `followup_count`/`last_followup_at` updates.
+  3. Add `POST /api/outreach/sync-replies` and `POST /api/outreach/followups` routes + Streamlit controls.
+- **Acceptance Criteria:** IMAP sync never modifies mailbox messages; follow-ups thread cleanly and update DB counters.
+- **Testing Requirements:** Mocked `imaplib.IMAP4_SSL` and `smtplib` tests covering `SINCE` date windowing, header parsing, threading headers, and eligibility rules.
+- **External Blockers:** Gmail App Password + network access to `imap.gmail.com:993` and `smtp.gmail.com` for live testing.
+
+---
+
+## Phase 10: Analytics, Multi-Candidate Batch Processing, and Final Verification
+
+- **Current Implementation Status:** `PARTIAL` (`frontend/components.py` computes lead-level KPIs; outreach/reply analytics, `analytics_report.html` export, and Option 8 multi-candidate batch mode are missing).
+- **PDF Reference:** Section 1 (Goal 7: Analytics Reporting, p. 1), Section 3 (`analytics.py`, `analytics_report.html`, p. 3), Section 7.2 (Option 8: Automated Batch Processing, pp. 9–10).
+- **Company Requirements vs. Engineering Decisions:**
+  - *Company:* Generate outreach statistics and export dark-themed `analytics_report.html`; run multi-candidate batch mode iterating over all configured candidates, validating resumes, scraping/filtering per candidate, deduplicating contacted recruiters, customizing resumes, dispatching emails up to a global daily limit, and logging events.
+  - *Engineering Decision:* Expose batch execution via `POST /api/pipeline/batch` and Streamlit controls with explicit `dry_run` / `confirmed` / `daily_limit` safeguards instead of an interactive terminal menu.
+- **Objectives:** Complete outreach analytics, HTML export, safe batch orchestration, and full-system verification.
+- **Files to Create or Modify:**
+  - Create `services/analytics.py` and `routes/analytics.py` (register in `main.py`).
+  - Create `services/batch_runner.py` and add `POST /api/pipeline/batch` in `routes/pipeline.py`.
+  - Modify `frontend/api_client.py` and `frontend/components.py`.
+- **Dependencies:** `Jinja2>=3.1.6` (installed), Phases 2–9.
+- **Implementation Tasks:**
+  1. Aggregate `Lead` + `OutreachHistory` funnel metrics and render dark-themed `analytics_report.html` via `Jinja2`.
+  2. Implement `batch_runner.py` iterating over active `Candidate` records with daily limit enforcement, per-candidate dedup, and mock/live mode toggle.
+  3. Add Streamlit analytics section, HTML report download, and batch run controls.
+  4. Run full `pytest` suite and end-to-end mock verification; perform controlled live verification only where authorized credentials are available.
+- **Acceptance Criteria:** Analytics match DB records, HTML exports cleanly, batch mode enforces daily caps and dedup, and all tests pass without credential/PII exposure.
+- **Testing Requirements:** Integration tests for `/api/analytics`, HTML export, and `/api/pipeline/batch` (mock mode, daily cap, multi-candidate dedup).
+- **External Blockers:** Company authorization/credentials for live LinkedIn, Gmail App Password, LLM API keys, and MS Word (for full live batch verification; mock-mode verification has no external blockers).
+
+---
+
+## First Actionable Implementation Phase
+
+**Phase 3 (Strict C2C Filtering)** followed by **Phase 4 (Recruiter Extraction Improvements)**:
+- Both are directly governed by `docs/C2C_project_documentation.pdf` (Sections 1, 4.1, 5.1, 5.2, 8.1) and require **zero external credentials, API keys, or company authorizations**.
+- They resolve the primary functional contradiction in the existing codebase (`DEFAULT_C2C_KEYWORDS` currently including `"Bench"`, `"Sales"`, `"W2"`, `"Full-Time"`, and `"Hotlist"` instead of excluding bench-marketing/hotlist noise) while preserving FastAPI, Streamlit, SQLite, and `pytest`.

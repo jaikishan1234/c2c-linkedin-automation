@@ -54,11 +54,23 @@ def main() -> None:
         )
         include_raw = st.text_input(
             "Include Keywords (comma-separated)",
-            value="Java Developer C2C, Bench, Sales, W2, Full-Time, Hotlist",
+            value="Java Developer, C2C",
         )
         exclude_raw = st.text_input(
-            "Exclude Keywords (comma-separated)",
+            "Additional Exclude Keywords (comma-separated)",
             value="",
+        )
+        target_roles_raw = st.text_input(
+            "Target Roles (comma-separated)",
+            value="Java Developer",
+        )
+        strict_c2c = st.checkbox(
+            "Strict C2C exclusions (bench/hotlist/full-time)",
+            value=True,
+        )
+        exclude_w2 = st.checkbox(
+            "Exclude W2 roles",
+            value=False,
         )
         max_age_hours = st.number_input(
             "Max Age (hours)",
@@ -75,6 +87,9 @@ def main() -> None:
                     source=source_choice,
                     include_keywords=_parse_keywords(include_raw),
                     exclude_keywords=_parse_keywords(exclude_raw),
+                    strict_c2c=strict_c2c,
+                    exclude_w2=exclude_w2,
+                    target_roles=_parse_keywords(target_roles_raw),
                     max_age_hours=float(max_age_hours),
                     us_only=us_only,
                 )

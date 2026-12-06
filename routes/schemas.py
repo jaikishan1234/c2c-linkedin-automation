@@ -69,6 +69,9 @@ class PipelineRunRequest(BaseModel):
     include_keywords: list[str] | None = None
     exclude_keywords: list[str] | None = None
     match_all_keywords: bool = False
+    strict_c2c: bool = True
+    exclude_w2: bool = False
+    target_roles: list[str] | None = None
     max_age_hours: float | None = Field(default=24, gt=0)
     us_only: bool = True
     reference_time: datetime | None = None

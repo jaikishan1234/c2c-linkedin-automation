@@ -142,5 +142,41 @@
     "email": null,
     "post_url": "https://example.com/posts/fict-012",
     "content": "FICTIONAL SAMPLE: Need Java Developer C2C for immediate remote US project. Comment below if interested."
+  },
+  {
+    "post_id": "fict-013",
+    "is_fictional": true,
+    "source": "sample_fictional",
+    "posted_at": "2026-12-04T22:30:00Z",
+    "location": "Dallas, TX",
+    "recruiter_name": "Kiran Rao",
+    "company": "Vertex Bench Consulting (Fictional)",
+    "email": "kiran@vertexbench-fictional.example",
+    "post_url": "https://example.com/posts/fict-013",
+    "content": "FICTIONAL SAMPLE: Marketing my consultant - Senior Java Developer on my bench, candidate available immediately for C2C."
+  },
+  {
+    "post_id": "fict-014",
+    "is_fictional": true,
+    "source": "sample_fictional",
+    "posted_at": "2026-12-04T22:45:00Z",
+    "location": null,
+    "recruiter_name": "Meera Joshi",
+    "company": "GlobalTech Solutions (Fictional)",
+    "email": "meera@globaltech-fictional.example",
+    "post_url": "https://example.com/posts/fict-014",
+    "content": "FICTIONAL SAMPLE: Java Developer C2C role based in Noida, India. Immediate start."
+  },
+  {
+    "post_id": "fict-015",
+    "is_fictional": true,
+    "source": "sample_fictional",
+    "posted_at": "2026-12-04T23:15:00Z",
+    "location": "Plano, TX",
+    "recruiter_name": "Trevor Hayes",
+    "company": "LoneStar Talent (Fictional)",
+    "email": "trevor@lonestartalent-fictional.example",
+    "post_url": "https://example.com/posts/fict-015",
+    "content": "FICTIONAL SAMPLE: Urgent QA Automation SDET C2C role in Plano, TX. Selenium and Playwright required."
   }
 ]

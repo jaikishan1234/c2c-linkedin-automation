@@ -130,6 +130,9 @@ class BackendClient:
         include_keywords: list[str] | None = None,
         exclude_keywords: list[str] | None = None,
         match_all_keywords: bool = False,
+        strict_c2c: bool = True,
+        exclude_w2: bool = False,
+        target_roles: list[str] | None = None,
         max_age_hours: float | None = 24,
         us_only: bool = True,
     ) -> dict[str, Any]:
@@ -139,6 +142,9 @@ class BackendClient:
             "include_keywords": include_keywords or None,
             "exclude_keywords": exclude_keywords or None,
             "match_all_keywords": match_all_keywords,
+            "strict_c2c": strict_c2c,
+            "exclude_w2": exclude_w2,
+            "target_roles": target_roles or None,
             "max_age_hours": max_age_hours,
             "us_only": us_only,
         }

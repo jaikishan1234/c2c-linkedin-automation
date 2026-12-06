@@ -2,8 +2,11 @@ from datetime import datetime, timezone
 
 from automation.collector import RawJobPost
 from services.filtering import (
+    DEFAULT_C2C_KEYWORDS,
+    DEFAULT_EXCLUDE_KEYWORDS,
     deduplicate_posts,
     filter_posts,
+    is_domain_mismatch,
     is_us_location,
     is_within_last_hours,
     matches_keywords,
@@ -97,3 +100,72 @@ def test_filter_posts_combines_all_rules() -> None:
         reference_time=ref,
     )
     assert [p.post_id for p in filtered] == ["ok"]
+
+
+def test_parse_relative_timestamps_and_recency() -> None:
+    ref = datetime(2026, 12, 5, 1, 0, tzinfo=timezone.utc)
+    assert is_within_last_hours("3h", max_age_hours=24, reference_time=ref) is True
+    assert is_within_last_hours("45 minutes ago", max_age_hours=24, reference_time=ref) is True
+    assert is_within_last_hours("1d", max_age_hours=24, reference_time=ref) is True
+    assert is_within_last_hours("just now", max_age_hours=24, reference_time=ref) is True
+    assert is_within_last_hours("2d", max_age_hours=24, reference_time=ref) is False
+
+
+def test_us_location_content_fallback_and_non_us_indicators() -> None:
+    assert is_us_location("Dallas TX") is True
+    assert is_us_location("Plano") is True
+    assert is_us_location("Noida, India") is False
+    assert is_us_location(None, content="Hiring Java Developer C2C in Austin, TX") is True
+    assert is_us_location(None, content="Hiring Java Developer C2C in Noida, India") is False
+    assert is_us_location("Remote", content="Position based in Pune, India") is False
+
+
+def test_strict_c2c_bench_and_hotlist_exclusions() -> None:
+    assert "C2C" in DEFAULT_C2C_KEYWORDS
+    assert "hotlist" in DEFAULT_EXCLUDE_KEYWORDS
+
+    bench_post = _make_post(content="Marketing my consultant - Java Developer on my bench")
+    available_post = _make_post(content="Candidate available immediately for Java C2C")
+    hotlist_post = _make_post(content="Weekly Hotlist of Java and QA consultants")
+    valid_c2c = _make_post(content="Urgent Java Developer C2C role in Dallas, TX")
+
+    assert matches_keywords(bench_post, include_keywords=["Java"], strict_c2c=True) is False
+    assert matches_keywords(available_post, include_keywords=["Java"], strict_c2c=True) is False
+    assert matches_keywords(hotlist_post, include_keywords=["Java"], strict_c2c=True) is False
+    assert matches_keywords(valid_c2c, include_keywords=["Java", "C2C"], strict_c2c=True) is True
+
+
+def test_w2_exclusion_is_configurable() -> None:
+    w2_post = _make_post(content="Java Developer C2C or W2 in Austin, TX")
+    assert matches_keywords(w2_post, include_keywords=["Java"], exclude_w2=False) is True
+    assert matches_keywords(w2_post, include_keywords=["Java"], exclude_w2=True) is False
+
+
+def test_domain_mismatch_filtering() -> None:
+    qa_post = _make_post("qa-1", content="Urgent QA Automation SDET C2C role in Plano, TX")
+    devops_post = _make_post("devops-1", content="Senior DevOps SRE C2C Engineer in Dallas, TX")
+    java_post = _make_post("java-1", content="Senior Java Developer C2C in Dallas, TX")
+
+    assert is_domain_mismatch(qa_post.content, target_roles=["Java Developer"]) is True
+    assert is_domain_mismatch(devops_post.content, target_roles=["Java Developer"]) is True
+    assert is_domain_mismatch(java_post.content, target_roles=["Java Developer"]) is False
+    assert is_domain_mismatch(qa_post.content, target_roles=None) is False
+
+    filtered = filter_posts(
+        [qa_post, devops_post, java_post],
+        target_roles=["Java Developer"],
+        max_age_hours=None,
+    )
+    assert [p.post_id for p in filtered] == ["java-1"]
+
+
+def test_strict_c2c_requires_c2c_and_avoids_bench_substring_false_positives() -> None:
+    non_c2c_post = _make_post("non-c2c", content="Senior Java Developer in Dallas, TX")
+    benchmark_c2c_post = _make_post(
+        "bench-fp",
+        content="Senior Java Developer C2C for API benchmarking in Dallas, TX",
+    )
+
+    assert matches_keywords(non_c2c_post, strict_c2c=True) is False
+    assert matches_keywords(non_c2c_post, strict_c2c=False) is True
+    assert matches_keywords(benchmark_c2c_post, strict_c2c=True) is True
