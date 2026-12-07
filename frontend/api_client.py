@@ -209,6 +209,39 @@ class BackendClient:
             raise BackendClientError("Unexpected response format from candidate deletion.")
         return data
 
+    def customize_resume(
+        self,
+        *,
+        candidate_id: int,
+        lead_id: int | None = None,
+        resume_path: str | None = None,
+        job_category: str | None = None,
+        location: str | None = None,
+        jd_keywords: list[str] | None = None,
+        job_description: str | None = None,
+        compile_pdf: bool = False,
+    ) -> dict[str, Any]:
+        """Tailor a candidate resume via POST /api/resumes/customize."""
+        payload: dict[str, Any] = {
+            "candidate_id": candidate_id,
+            "lead_id": lead_id,
+            "resume_path": resume_path or None,
+            "job_category": job_category or None,
+            "location": location or None,
+            "job_description": job_description or None,
+            "jd_keywords": jd_keywords or [],
+            "compile_pdf": compile_pdf,
+        }
+        data = self._request(
+            "POST",
+            "/api/resumes/customize",
+            json_body=payload,
+            timeout=max(self.timeout, 180.0),
+        )
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from resume customization.")
+        return data
+
     def send_outreach_email(
         self,
         *,

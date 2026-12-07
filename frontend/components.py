@@ -178,6 +178,115 @@ def render_lead_details(leads: list[dict[str, Any]], client: BackendClient) -> N
     )
 
 
+def render_resume_customization(
+    leads: list[dict[str, Any]],
+    client: BackendClient,
+    *,
+    candidate_id: int | None = None,
+) -> None:
+    """Render AI resume tailoring with an operator review step before outreach."""
+    st.subheader("AI Resume Customization")
+    if candidate_id is None:
+        st.caption("Select an active candidate in the sidebar to tailor a resume.")
+        return
+    if not leads:
+        st.caption("Load or run the pipeline to tailor a resume against a lead's job description.")
+        return
+
+    options: dict[str, int] = {}
+    for lead in leads:
+        lead_id = int(lead["id"])
+        category = _display_value(lead.get("job_category"), "Other")
+        company = _display_value(lead.get("company"), "Unknown Company")
+        options[f"#{lead_id} — {category} | {company}"] = lead_id
+
+    col_lead, col_pdf = st.columns([3, 2])
+    with col_lead:
+        selected_label = st.selectbox(
+            "Select lead for resume tailoring",
+            list(options.keys()),
+            key="resume_lead_select",
+        )
+        selected_id = options[selected_label]
+    with col_pdf:
+        compile_pdf = st.checkbox(
+            "Also compile PDF (requires Microsoft Word)",
+            value=False,
+            key="resume_compile_pdf",
+        )
+
+    if st.button("Customize Resume with AI", type="primary", key="resume_customize_btn"):
+        try:
+            result = client.customize_resume(
+                candidate_id=candidate_id,
+                lead_id=selected_id,
+                compile_pdf=compile_pdf,
+            )
+        except BackendClientError as exc:
+            st.session_state.pop("resume_customization_result", None)
+            st.error(f"Resume customization failed: {exc}")
+        else:
+            st.session_state["resume_customization_result"] = result
+
+    result = st.session_state.get("resume_customization_result")
+    if not result:
+        st.caption(
+            "No customized resume yet. Customization writes a new file and never edits the original."
+        )
+        return
+
+    st.success(f"Customized resume saved: {result.get('output_docx')}")
+    st.caption(
+        f"Provider: {_display_value(result.get('provider'))} | "
+        f"Model: {_display_value(result.get('model'))} | "
+        f"Original preserved: {_display_value(result.get('original_resume'))}"
+    )
+
+    for warning in result.get("warnings") or []:
+        st.warning(warning)
+
+    with st.expander("Review summary changes", expanded=True):
+        col_before, col_after = st.columns(2)
+        with col_before:
+            st.markdown("**Original summary**")
+            st.text(_display_value(result.get("source_summary"), "No summary section"))
+        with col_after:
+            st.markdown("**Tailored summary**")
+            st.text(_display_value(result.get("rewritten_summary"), "No rewritten summary"))
+
+    with st.expander("Review experience and skills", expanded=False):
+        source_paragraphs = result.get("source_paragraphs") or []
+        rewritten_paragraphs = result.get("rewritten_paragraphs") or []
+        for index in range(max(len(source_paragraphs), len(rewritten_paragraphs))):
+            st.markdown(f"**Paragraph {index + 1}**")
+            st.text(
+                _display_value(
+                    source_paragraphs[index] if index < len(source_paragraphs) else None
+                )
+            )
+            st.text(
+                _display_value(
+                    rewritten_paragraphs[index] if index < len(rewritten_paragraphs) else None
+                )
+            )
+        st.markdown("**Skills**")
+        st.text(", ".join(result.get("rewritten_skills") or []) or "No skills rewritten")
+
+    output_pdf = result.get("output_pdf")
+    if output_pdf:
+        if st.button("Use customized PDF for the email below", key="resume_attach_btn"):
+            st.session_state["outreach_attachment"] = output_pdf
+            st.success(
+                "Attachment path set in the Email Preview & Outreach section below. "
+                "Review the email before sending."
+            )
+    else:
+        st.info(
+            "Enable 'Also compile PDF' (Microsoft Word required) to attach the tailored resume "
+            "to an email."
+        )
+
+
 def render_email_outreach(
     leads: list[dict[str, Any]],
     client: BackendClient,

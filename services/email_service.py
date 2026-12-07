@@ -190,25 +190,44 @@ def resolve_validated_pdf_attachment(
     attachment_path: str,
     *,
     clients_dir: Path | None = None,
+    resume_output_dir: Path | None = None,
 ) -> Path:
-    """Validate that an attachment is an existing PDF inside the permitted clients directory."""
-    allowed_root = (clients_dir or DEFAULT_CLIENTS_DIR).resolve()
-    try:
-        validated = validate_resume_paths([attachment_path], clients_dir=allowed_root)
-    except CandidateValidationError as exc:
-        raise EmailValidationError(str(exc)) from exc
+    """Validate that an attachment is an existing PDF inside a permitted directory.
 
-    rel_or_abs = Path(validated[0])
-    if rel_or_abs.suffix.lower() != ".pdf":
-        raise EmailValidationError(
-            f"Only PDF attachments are supported for email outreach: {attachment_path}"
-        )
+    Permitted roots are the clients resume directory and, when provided, the
+    protected resume-output directory holding AI-customized resumes.
+    """
+    roots: list[Path] = [(clients_dir or DEFAULT_CLIENTS_DIR).resolve()]
+    if resume_output_dir is not None:
+        roots.append(resume_output_dir.resolve())
 
-    if rel_or_abs.is_absolute():
-        return rel_or_abs.resolve()
-    if rel_or_abs.parts and rel_or_abs.parts[0].lower() == allowed_root.name.lower():
-        return (allowed_root.parent / rel_or_abs).resolve()
-    return (allowed_root / rel_or_abs).resolve()
+    first_error: str | None = None
+    for allowed_root in roots:
+        try:
+            validated = validate_resume_paths([attachment_path], clients_dir=allowed_root)
+        except CandidateValidationError as exc:
+            if first_error is None:
+                first_error = str(exc)
+            continue
+
+        rel_or_abs = Path(validated[0])
+        if rel_or_abs.suffix.lower() != ".pdf":
+            raise EmailValidationError(
+                f"Only PDF attachments are supported for email outreach: {attachment_path}"
+            )
+
+        if rel_or_abs.is_absolute():
+            return rel_or_abs.resolve()
+        if rel_or_abs.parts and rel_or_abs.parts[0].lower() == allowed_root.name.lower():
+            return (allowed_root.parent / rel_or_abs).resolve()
+        return (allowed_root / rel_or_abs).resolve()
+
+    suffix = (
+        ""
+        if resume_output_dir is None
+        else " Customized resumes must be stored in the resume output directory."
+    )
+    raise EmailValidationError(f"{first_error or 'Invalid attachment path.'}{suffix}")
 
 
 def _send_with_starttls(
@@ -270,6 +289,7 @@ def send_email(
     attachment_path: str | None = None,
     attachment_candidate_name: str | None = None,
     clients_dir: Path | None = None,
+    resume_output_dir: Path | None = None,
     message_id: str | None = None,
 ) -> EmailSendResult:
     """Simulate (default) or send an email via Gmail SMTP after explicit user confirmation."""
@@ -298,6 +318,7 @@ def send_email(
         resolved_pdf = resolve_validated_pdf_attachment(
             attachment_path.strip(),
             clients_dir=clients_dir,
+            resume_output_dir=resume_output_dir,
         )
         attachment_filename = sanitize_attachment_filename(attachment_candidate_name)
 

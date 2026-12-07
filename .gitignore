@@ -30,3 +30,6 @@ docs
 # Candidate resumes & PII
 clients/**
 !clients/.gitkeep
+# AI resume customization output (keep the directory, ignore generated files)
+scratch/*
+!scratch/.gitkeep

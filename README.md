@@ -13,6 +13,7 @@ A modular Python application for collecting, filtering, extracting, storing, and
 - **FastAPI Backend:** Exposes REST endpoints for health checks, querying/importing leads, running the pipeline, and email preview/dispatch (`main.py`, `routes/`).
 - **Streamlit Dashboard:** Provides KPI overview metrics, category breakdown, search & filters, lead detail inspection, pipeline execution, and email preview/sending (`app.py`, `frontend/`).
 - **Safe Email Outreach:** Mock email mode is enabled by default, requires explicit user confirmation before sending, and blocks real SMTP dispatch to `.example` / placeholder addresses (`services/email_service.py`).
+- **AI Resume Customization:** Tailors the selected candidate's own resume to a job description through a configurable Gemini -> OpenRouter -> Groq chain, validates the structured JSON against anti-fabrication rules, rewrites DOCX text run-by-run to keep fonts and styles, and writes the result to the protected `scratch/` directory (`services/resume_customizer.py`, `services/llm_client.py`).
 
 ## Technology Stack
 
@@ -22,6 +23,9 @@ A modular Python application for collecting, filtering, extracting, storing, and
 - **SQLAlchemy** & **SQLite** (Persistence)
 - **Pydantic** & **email-validator** (Validation & Schemas)
 - **python-dotenv** & **Requests** (Configuration & HTTP client)
+- **python-docx** & **pdf2docx** (DOCX parsing/writing and PDF-to-DOCX conversion)
+- **docx2pdf** + **pywin32** (optional DOCX-to-PDF via Microsoft Word COM on Windows)
+- **pypdf** (PDF resume sanity checks)
 - **pytest** (Automated Testing)
 
 ## Architecture Overview
@@ -71,12 +75,17 @@ c2c-linkedin-automation/
 │   ├── __init__.py
 │   ├── leads.py               # /api/leads endpoints
 │   ├── outreach.py            # /api/outreach endpoints
+│   ├── resumes.py             # /api/resumes endpoints
 │   ├── pipeline.py            # /api/pipeline endpoints
 │   └── schemas.py             # Pydantic request/response schemas
 ├── services/
 │   ├── __init__.py
 │   ├── email_service.py       # Mock-default sender & SMTP safeguards
 │   ├── email_templates.py     # Configurable subject/body templates
+│   ├── llm_client.py          # Gemini/OpenRouter/Groq structured-JSON fallback chain
+│   ├── lock_util.py           # File lock & Word COM serialization
+│   ├── resume_customizer.py   # DOCX/PDF resume tailoring pipeline
+│   ├── customizers/           # Per-candidate resume customizer hooks
 │   ├── extraction.py          # Lead field extraction & classification
 │   ├── filtering.py           # Date, US location, keyword & dedup filters
 │   └── pipeline.py            # Composable pipeline orchestration
@@ -138,6 +147,17 @@ Start the FastAPI backend and Streamlit dashboard in two separate PowerShell ter
 | `POST` | `/api/pipeline/run` | Execute the sample-data pipeline and persist extracted leads. |
 | `POST` | `/api/outreach/preview` | Render email subject/body preview for a lead or custom fields. |
 | `POST` | `/api/outreach/send` | Simulate (mock) or send a single user-confirmed email (`confirmed=true`). |
+| `POST` | `/api/resumes/customize` | Tailor a candidate resume to a lead/job description and return the reviewable rewrite plus output paths. |
+
+## AI Resume Customization (Phase 8)
+
+`POST /api/resumes/customize` reads the selected candidate's existing resume from `clients/`, extracts the professional summary, project/experience paragraphs and skills, asks the configured LLM chain for structured JSON, validates it, and saves a new DOCX (and optionally a PDF) in `scratch/`. Original resumes are never modified, and the Streamlit dashboard shows the original-versus-tailored diff for review before attaching the PDF to an email.
+
+- **No fabrication:** prompts and validators reject invented employers, employment years, technologies, and skills. Job-description keywords may only be emphasized when they already appear in the resume, and the number of experience paragraphs must match the original.
+- **Provider fallback:** providers are tried in `LLM_PROVIDER_ORDER` (default `gemini,openrouter,groq`). A provider is skipped unless both its API key and its model name are set, so no model ID from the company documentation is assumed to still exist.
+- **Configuration:** `GEMINI_API_KEY`/`GEMINI_MODEL`, `OPENROUTER_API_KEY`/`OPENROUTER_MODEL`, `GROQ_API_KEY`/`GROQ_MODEL` (optional `*_API_BASE_URL`, `LLM_TIMEOUT_SECONDS`, `LLM_TEMPERATURE`), plus `RESUME_OUTPUT_DIR` (default `./scratch`).
+- **Conversions:** PDF resumes need `pdf2docx`; DOCX-to-PDF needs Windows with licensed Microsoft Word, `docx2pdf`, and `pywin32`. Word COM calls are serialized through `services/lock_util.py`, and Word is released through COM instead of `taskkill`.
+- **Customizer hooks:** a candidate can set `customizer_key` to register a per-template hook in `services/customizers/__init__.py`; hooks run only after the anti-fabrication validation passes.
 
 ## Running Tests
 
@@ -176,3 +196,6 @@ To enable live LinkedIn collection later without changing filtering, extraction,
 - **Rule-Based Extraction & Filtering:** Category classification and US location matching use keyword and regex rules, which may classify ambiguous text conservatively as `"Other"` or non-US.
 - **Single-Email Outreach Only:** Bulk email sending is intentionally not implemented; each email requires individual review and confirmation.
 - **No Persistent Outreach Audit Table Yet:** Simulated email sends are logged via Python `logging` and returned in the API response rather than stored in a separate database table.
+- **AI Customization Requires Configuration:** no LLM provider is called until an API key and model are configured, and paid requests are never made by the test suite (all LLM responses and conversions are mocked).
+- **Style Preservation Limits:** rewritten paragraphs keep their paragraph style and the first run's font/color, but a paragraph mixing several fonts collapses to its first run's formatting.
+- **Optional Document Converters:** `pdf2docx` and `docx2pdf` are declared in `requirements.txt`; PDF compilation still requires Windows, Microsoft Word, and `pywin32`.

@@ -179,6 +179,40 @@ class OutreachHistoryListResponse(BaseModel):
     items: list[OutreachHistoryResponse]
 
 
+class ResumeCustomizeRequest(BaseModel):
+    """Request payload for tailoring a candidate resume to a job description."""
+
+    candidate_id: int
+    resume_path: str | None = None
+    lead_id: int | None = None
+    job_category: str | None = None
+    location: str | None = None
+    job_description: str | None = None
+    jd_keywords: list[str] = Field(default_factory=list)
+    compile_pdf: bool = False
+
+
+class ResumeCustomizeResponse(BaseModel):
+    """Customized resume paths plus the reviewable rewrite diff."""
+
+    candidate_id: int | None = None
+    candidate_name: str = ""
+    original_resume: str
+    output_docx: str
+    output_pdf: str | None = None
+    provider: str
+    model: str
+    job_category: str | None = None
+    jd_keywords: list[str] = Field(default_factory=list)
+    source_summary: str | None = None
+    source_paragraphs: list[str] = Field(default_factory=list)
+    source_skills: list[str] = Field(default_factory=list)
+    rewritten_summary: str = ""
+    rewritten_paragraphs: list[str] = Field(default_factory=list)
+    rewritten_skills: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class CandidateCreateRequest(BaseModel):
     """Payload for registering a new client candidate profile."""
 

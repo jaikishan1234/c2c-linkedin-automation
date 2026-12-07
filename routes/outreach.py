@@ -21,6 +21,7 @@ from database.service import (
     reserve_outreach,
 )
 from routes.candidates import get_clients_dir
+from routes.resumes import get_resume_output_dir
 from routes.schemas import (
     EmailPreviewRequest,
     EmailPreviewResponse,
@@ -122,6 +123,7 @@ def dispatch_email(
     payload: EmailSendRequest,
     db: Session = Depends(get_db),
     clients_dir: Path = Depends(get_clients_dir),
+    resume_output_dir: Path = Depends(get_resume_output_dir),
 ) -> EmailSendResponse:
     """Send (mock by default) a single user-reviewed email and log outreach history."""
     settings = EmailSettings.from_env()
@@ -180,6 +182,7 @@ def dispatch_email(
                 attachment_path=payload.attachment_path,
                 attachment_candidate_name=candidate_name,
                 clients_dir=clients_dir,
+                resume_output_dir=resume_output_dir,
             )
             outreach = record_outreach(
                 db,
@@ -222,6 +225,7 @@ def dispatch_email(
                     attachment_path=payload.attachment_path,
                     attachment_candidate_name=candidate_name,
                     clients_dir=clients_dir,
+                    resume_output_dir=resume_output_dir,
                     message_id=msg_id,
                 )
             except EmailValidationError:
