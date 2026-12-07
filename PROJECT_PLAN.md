@@ -98,7 +98,7 @@
 
 ## Phase 4: Recruiter Extraction Improvements
 
-- **Current Implementation Status:** `PARTIAL` (`services/extraction.py` extracts email and URL via regex/explicit fields, but lacks `mailto:` priority, `/in/` recruiter name fallback, URL query-param stripping, and `JD_KEYWORDS` extraction).
+- **Current Implementation Status:** `IMPLEMENTED (TESTS NOT YET RUN)` (`services/extraction.py`, `automation/collector.py`, `routes/schemas.py`, `routes/outreach.py`, and `tests/test_extraction.py` updated for `mailto:` priority with text fallback, `/in/` recruiter name parsing, `post_url` normalization, and top-3 `JD_KEYWORDS` extraction; manual `pytest` execution pending).
 - **PDF Reference:** Section 4.1 (`recruiter_name` from `/in/`, `recruiter_email`, `post_url`, p. 4), Section 5.1 (Step 4: Email Extraction, p. 5), Section 5.2 (Dynamic Hooking `JD_KEYWORDS`, p. 6).
 - **Company Requirements vs. Engineering Decisions:**
   - *Company:* Check `mailto:` links first, then apply `[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`; extract `recruiter_name` from `/in/` profile links; clean query params from `post_url`; scan `job_description` against 60+ `JD_KEYWORDS` to select top 3 matches.

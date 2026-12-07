@@ -21,6 +21,7 @@ from services.email_service import (
     send_email,
 )
 from services.email_templates import render_email_template
+from services.extraction import extract_jd_keywords
 
 router = APIRouter()
 
@@ -35,6 +36,7 @@ def preview_email(
     recruiter_email = payload.recruiter_email
     job_category = payload.job_category
     location = payload.location
+    post_content = payload.post_content
 
     if payload.lead_id is not None:
         try:
@@ -54,6 +56,7 @@ def preview_email(
         recruiter_email = recruiter_email or lead.recruiter_email
         job_category = job_category or lead.job_category
         location = location or lead.location
+        post_content = post_content or lead.post_content
 
     settings = EmailSettings.from_env()
     rendered = render_email_template(
@@ -68,6 +71,7 @@ def preview_email(
         body=rendered.body,
         recipient_email=recruiter_email,
         is_valid_recipient=is_valid_email_syntax(recruiter_email),
+        jd_keywords=extract_jd_keywords(post_content),
     )
 
 

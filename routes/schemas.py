@@ -43,6 +43,7 @@ class LeadResponse(BaseModel):
     location: str | None = None
     post_content: str | None = None
     posted_at: str | None = None
+    jd_keywords: list[str] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -94,6 +95,7 @@ class EmailPreviewRequest(BaseModel):
     recruiter_email: str | None = None
     job_category: str | None = None
     location: str | None = None
+    post_content: str | None = None
     sender_name: str | None = None
 
 
@@ -104,6 +106,7 @@ class EmailPreviewResponse(BaseModel):
     body: str
     recipient_email: str | None = None
     is_valid_recipient: bool
+    jd_keywords: list[str] = Field(default_factory=list)
 
 
 class EmailSendRequest(BaseModel):

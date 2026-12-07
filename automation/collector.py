@@ -30,8 +30,10 @@ class RawJobPost(BaseModel):
     posted_at: str | None = None
     location: str | None = None
     recruiter_name: str | None = None
+    recruiter_profile_url: str | None = None
     company: str | None = None
     email: str | None = None
+    mailto: str | None = None
     post_url: str | None = None
 
 
