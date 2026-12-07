@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -46,6 +47,13 @@ from services.email_service import (
     is_valid_email_syntax,
     send_email,
 )
+from services.delivery_limits import (
+    DeliveryLimitError,
+    DeliveryLimitExceededError,
+    DeliveryLimitSettings,
+    claim_daily_delivery,
+    release_daily_delivery,
+)
 from services.followup_service import (
     FollowUpConfirmationError,
     FollowUpError,
@@ -66,6 +74,15 @@ from services.email_templates import render_email_template
 from services.extraction import extract_jd_keywords
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+def _release_daily_slot_quietly(db: Session) -> None:
+    """Return a claimed daily slot after a definite pre-send failure."""
+    try:
+        release_daily_delivery(db)
+    except DeliveryLimitError as exc:  # pragma: no cover - defensive
+        logger.warning("Could not release a daily delivery slot: %s", exc)
 
 
 @router.post("/preview", response_model=EmailPreviewResponse)
@@ -224,19 +241,27 @@ def dispatch_email(
             if not payload.recipient_email or not is_valid_email_syntax(payload.recipient_email):
                 raise EmailValidationError("Valid recipient email address is required.")
 
+            # Claim a real-delivery slot atomically; concurrent requests cannot bypass it.
+            daily_limit = DeliveryLimitSettings.from_env().daily_limit
+            claim_daily_delivery(db, limit=daily_limit)
+
             msg_id = generate_message_id(settings.email_from)
-            reservation = reserve_outreach(
-                db,
-                recruiter_email=payload.recipient_email,
-                subject=payload.subject,
-                lead_id=payload.lead_id,
-                candidate_id=payload.candidate_id,
-                recruiter_name=recruiter_name,
-                role=role,
-                post_url=post_url,
-                candidate_name=candidate_name,
-                message_id=msg_id,
-            )
+            try:
+                reservation = reserve_outreach(
+                    db,
+                    recruiter_email=payload.recipient_email,
+                    subject=payload.subject,
+                    lead_id=payload.lead_id,
+                    candidate_id=payload.candidate_id,
+                    recruiter_name=recruiter_name,
+                    role=role,
+                    post_url=post_url,
+                    candidate_name=candidate_name,
+                    message_id=msg_id,
+                )
+            except Exception:
+                _release_daily_slot_quietly(db)
+                raise
             try:
                 result = send_email(
                     recipient=payload.recipient_email,
@@ -254,6 +279,7 @@ def dispatch_email(
                 )
             except EmailValidationError:
                 finalize_outreach(db, reservation.id, email_sent_status="failed")
+                _release_daily_slot_quietly(db)
                 raise
             except EmailSendError as exc:
                 finalize_outreach(
@@ -261,6 +287,9 @@ def dispatch_email(
                     reservation.id,
                     email_sent_status="uncertain" if exc.uncertain_delivery else "failed",
                 )
+                if not exc.uncertain_delivery:
+                    # A possibly delivered message keeps its slot; a definite failure releases it.
+                    _release_daily_slot_quietly(db)
                 raise
 
             outreach = finalize_outreach(
@@ -269,6 +298,16 @@ def dispatch_email(
                 email_sent_status=result.status,
                 message_id=result.message_id,
             )
+    except DeliveryLimitExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    except DeliveryLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
     except EmailValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Generator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -19,9 +19,14 @@ from main import app
 class ASGIResponse:
     status_code: int
     body: bytes
+    headers: dict[str, str] = field(default_factory=dict)
 
     def json(self) -> Any:
         return json.loads(self.body.decode("utf-8"))
+
+    @property
+    def text(self) -> str:
+        return self.body.decode("utf-8")
 
 
 class ASGITestClient:
@@ -87,6 +92,7 @@ class ASGITestClient:
         sent_body = False
         status_code = 500
         chunks: list[bytes] = []
+        response_headers: dict[str, str] = {}
 
         async def receive() -> dict[str, Any]:
             nonlocal sent_body
@@ -99,11 +105,21 @@ class ASGITestClient:
             nonlocal status_code
             if message["type"] == "http.response.start":
                 status_code = message["status"]
+                response_headers.update(
+                    {
+                        key.decode("latin-1").lower(): value.decode("latin-1")
+                        for key, value in message.get("headers", [])
+                    }
+                )
             elif message["type"] == "http.response.body":
                 chunks.append(message.get("body", b""))
 
         await self.app(scope, receive, send)
-        return ASGIResponse(status_code=status_code, body=b"".join(chunks))
+        return ASGIResponse(
+            status_code=status_code,
+            body=b"".join(chunks),
+            headers=response_headers,
+        )
 
 
 @pytest.fixture()

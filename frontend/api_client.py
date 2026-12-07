@@ -84,6 +84,68 @@ class BackendClient:
         except ValueError as exc:
             raise BackendClientError("Backend returned invalid JSON.") from exc
 
+    def _request_text(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> str:
+        """Fetch a plain-text response (HTML report or CSV export)."""
+        url = f"{self.base_url}{path}"
+        cleaned_params = (
+            {k: v for k, v in params.items() if v is not None and v != ""}
+            if params
+            else None
+        )
+        effective_timeout = timeout if timeout is not None else self.timeout
+        try:
+            response = requests.get(url, params=cleaned_params, timeout=effective_timeout)
+        except requests.RequestException as exc:
+            raise BackendClientError(f"Backend request failed for {url}: {exc}") from exc
+        if not response.ok:
+            raise BackendClientError(
+                f"Backend returned HTTP {response.status_code}: {response.text}"
+            )
+        return response.text
+
+    def fetch_analytics(self, candidate_id: int | None = None) -> dict[str, Any]:
+        """Fetch aggregated analytics from GET /api/analytics."""
+        data = self._request("GET", "/api/analytics", params={"candidate_id": candidate_id})
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from analytics.")
+        return data
+
+    def fetch_analytics_report(self, candidate_id: int | None = None) -> str:
+        """Download the dark-themed HTML analytics report as text."""
+        return self._request_text(
+            "/api/analytics/report.html",
+            params={"candidate_id": candidate_id},
+        )
+
+    def export_leads_csv(self) -> str:
+        """Download the spec-aligned recruiters.csv export."""
+        return self._request_text("/api/analytics/export/leads.csv")
+
+    def export_outreach_csv(self, candidate_id: int | None = None) -> str:
+        """Download the spec-aligned email_sent_history.csv export."""
+        return self._request_text(
+            "/api/analytics/export/outreach.csv",
+            params={"candidate_id": candidate_id},
+        )
+
+    def run_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run the multi-candidate batch workflow via POST /api/pipeline/batch."""
+        data = self._request(
+            "POST",
+            "/api/pipeline/batch",
+            json_body=payload,
+            timeout=max(self.timeout, 120.0),
+        )
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from batch run.")
+        return data
+
     def check_health(self) -> bool:
         """Return True if the FastAPI /health endpoint responds with status ok."""
         try:

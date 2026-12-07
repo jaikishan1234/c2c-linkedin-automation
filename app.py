@@ -6,6 +6,8 @@ import streamlit as st
 
 from frontend.api_client import BackendClient, BackendClientError
 from frontend.components import (
+    render_analytics_dashboard,
+    render_batch_processing,
     render_candidate_management,
     render_email_outreach,
     render_followup_center,
@@ -180,6 +182,10 @@ def main() -> None:
     render_email_outreach(leads, client, candidate_id=selected_candidate_id)
     st.divider()
     render_followup_center(client)
+    st.divider()
+    render_analytics_dashboard(client, candidates)
+    st.divider()
+    render_batch_processing(client, candidates)
     st.divider()
     render_candidate_management(client)
 

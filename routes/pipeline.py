@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from automation.collector import CollectorError
 from database.connection import get_db
 from database.service import DatabaseServiceError, get_candidate_by_id, save_leads
-from routes.schemas import PipelineRunRequest, PipelineRunResponse
+from routes.candidates import get_clients_dir
+from routes.schemas import BatchRunRequest, BatchRunResponse, PipelineRunRequest, PipelineRunResponse
+from services.batch_runner import BatchConfirmationError, BatchRunError, run_batch
 from services.pipeline import run_lead_pipeline
 
 router = APIRouter()
@@ -73,3 +77,42 @@ def execute_pipeline(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(exc),
         ) from exc
+
+
+@router.post("/batch", response_model=BatchRunResponse)
+def execute_batch(
+    payload: BatchRunRequest | None = Body(default=None),
+    db: Session = Depends(get_db),
+    clients_dir: Path = Depends(get_clients_dir),
+) -> BatchRunResponse:
+    """Run the safe multi-candidate batch workflow (dry-run by default)."""
+    config = payload or BatchRunRequest()
+    try:
+        result = run_batch(
+            db,
+            candidate_ids=config.candidate_ids,
+            source=config.source,
+            dry_run=config.dry_run,
+            confirmed=config.confirmed,
+            daily_limit=config.daily_limit,
+            per_candidate_limit=config.per_candidate_limit,
+            throttle_seconds=config.throttle_seconds,
+            max_age_hours=config.max_age_hours,
+            clients_dir=clients_dir,
+        )
+    except BatchConfirmationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except CollectorError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+    except (BatchRunError, DatabaseServiceError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+    return BatchRunResponse.model_validate(result.model_dump())

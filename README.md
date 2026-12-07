@@ -14,6 +14,7 @@ A modular Python application for collecting, filtering, extracting, storing, and
 - **Streamlit Dashboard:** Provides KPI overview metrics, category breakdown, search & filters, lead detail inspection, pipeline execution, and email preview/sending (`app.py`, `frontend/`).
 - **Safe Email Outreach:** Mock email mode is enabled by default, requires explicit user confirmation before sending, and blocks real SMTP dispatch to `.example` / placeholder addresses (`services/email_service.py`).
 - **Threaded Follow-Ups & Reply Sync:** Detects successfully sent outreach with no reply and no prior follow-up, waits the configurable interval (`FOLLOWUP_DELAY_DAYS`, default 7), renders a threaded `Re:` preview carrying `In-Reply-To`/`References` from the stored `Message-ID`, reserves each follow-up atomically before SMTP dispatch so concurrent requests cannot double-send, dispatches only after explicit approval, and syncs recruiter replies read-only from Gmail IMAP 993 (`services/followup_service.py`, `services/imap_reply_detector.py`).
+- **Analytics, Batch Processing & Delivery Safeguards:** Aggregates lead and outreach funnel metrics per candidate and overall, exports a standalone dark-themed `analytics_report.html` plus spec-aligned `recruiters.csv`/`email_sent_history.csv`, and runs multi-candidate batches in safe dry-run or simulated mode with per-candidate summaries, resume-configuration validation, configurable per-candidate caps, throttling, and an atomically enforced daily real-delivery limit (`services/analytics.py`, `services/batch_runner.py`, `services/delivery_limits.py`).
 - **AI Resume Customization:** Tailors the selected candidate's own resume to a job description through a configurable Gemini -> OpenRouter -> Groq chain, validates the structured JSON against anti-fabrication rules, rewrites DOCX text run-by-run to keep fonts and styles, and writes the result to the protected `scratch/` directory (`services/resume_customizer.py`, `services/llm_client.py`).
 
 ## Technology Stack
@@ -75,6 +76,7 @@ c2c-linkedin-automation/
 ├── routes/
 │   ├── __init__.py
 │   ├── leads.py               # /api/leads endpoints
+│   ├── analytics.py           # /api/analytics endpoints (metrics, HTML report, CSV)
 │   ├── outreach.py            # /api/outreach endpoints
 │   ├── resumes.py             # /api/resumes endpoints
 │   ├── pipeline.py            # /api/pipeline endpoints
@@ -87,6 +89,9 @@ c2c-linkedin-automation/
 │   ├── lock_util.py           # File lock & Word COM serialization
 │   ├── resume_customizer.py   # DOCX/PDF resume tailoring pipeline
 │   ├── customizers/           # Per-candidate resume customizer hooks
+│   ├── analytics.py           # Funnel metrics, dark HTML report & CSV exports
+│   ├── batch_runner.py        # Multi-candidate dry-run/simulated batch workflow
+│   ├── delivery_limits.py     # Atomic daily real-delivery limit & throttling config
 │   ├── followup_service.py    # Follow-up eligibility, preview & approved dispatch
 │   ├── imap_reply_detector.py # Read-only Gmail IMAP reply synchronization
 │   ├── extraction.py          # Lead field extraction & classification
@@ -102,6 +107,8 @@ c2c-linkedin-automation/
     ├── test_extraction.py
     ├── test_filtering.py
     ├── test_health.py
+    ├── test_analytics.py
+    ├── test_batch.py
     └── test_integration.py
 ```
 
@@ -155,6 +162,11 @@ Start the FastAPI backend and Streamlit dashboard in two separate PowerShell ter
 | `POST` | `/api/outreach/followups/preview` | Render the threaded follow-up preview (original subject + Message-ID headers). |
 | `POST` | `/api/outreach/followups/send` | Send one explicitly approved follow-up (`confirmed=true`). |
 | `POST` | `/api/outreach/sync-replies` | Read-only Gmail IMAP reply synchronization with a bounded lookback window. |
+| `GET` | `/api/analytics` | Lead/outreach funnel metrics (optional `candidate_id`) with real and simulated deliveries separated. |
+| `GET` | `/api/analytics/report.html` | Standalone dark-themed analytics report (`analytics_report.html`), autoescaped and downloadable. |
+| `GET` | `/api/analytics/export/leads.csv` | Export collected leads as `recruiters.csv` (formula-injection guarded). |
+| `GET` | `/api/analytics/export/outreach.csv` | Export outreach history as `email_sent_history.csv` (formula-injection guarded). |
+| `POST` | `/api/pipeline/batch` | Multi-candidate batch run (dry run by default; batch never dispatches real email). |
 
 ## AI Resume Customization (Phase 8)
 
@@ -177,6 +189,34 @@ Start the FastAPI backend and Streamlit dashboard in two separate PowerShell ter
 - **Configuration:** `GMAIL_EMAIL` and `GMAIL_APP_PASSWORD` (already required for SMTP) plus `FOLLOWUP_DELAY_DAYS`, `FOLLOWUP_RESERVATION_TIMEOUT_MINUTES`, `IMAP_HOST`, `IMAP_PORT`, `IMAP_MAILBOX`, `REPLY_LOOKBACK_DAYS`, `IMAP_TIMEOUT_SECONDS`.
 - **Spec alignment:** the PDF describes eligibility as sent *exactly* X days ago; this implementation treats it as *at least* X days elapsed so a missed scheduler window does not silently drop a follow-up. The PDF's AI-generated value proposition is deliberately deferred — the body uses a deterministic, fact-only sentence built from the stored candidate profile (no paid LLM call, no fabrication).
 - **Safety:** mock email mode stays the default, follow-up content is generated deterministically from stored profile data, and no bulk or unsolicited outreach is performed.
+
+## Analytics & Batch Processing (Phase 10)
+
+`GET /api/analytics`, `GET /api/analytics/report.html`, the two CSV export routes, and `POST /api/pipeline/batch` back the dashboard's analytics and batch sections.
+
+- **Metrics:** collected leads, leads with an email, unique recruiters, successful real sends, failed sends, uncertain deliveries, follow-ups, replies, and a denominator-safe real reply rate. Every division is guarded, so empty databases report `0%` rather than failing.
+- **Real vs simulated:** successful/failed/uncertain deliveries, follow-ups, and reply rates count real (SMTP) records only. Simulated (`mock_sent`) sends are reported separately with their own rate, and the HTML report states this explicitly.
+- **HTML report:** `GET /api/analytics/report.html` renders a standalone premium dark-themed page from Jinja2 with `autoescape=True`; recruiter and candidate strings are escaped before they reach the markup.
+- **CSV exports:** headers follow the company specification — `recruiters.csv` (`recruiter_name, recruiter_email, role, post_url, job_description, email_sent_status, timestamp`) and `email_sent_history.csv` (`recruiter_name, recruiter_email, role, post_url, candidate, email_sent_status, timestamp, subject, message_id, followup_count, last_followup_at`). Cells beginning with `=`, `+`, `-`, `@`, tab, or carriage return are prefixed with `'` to block spreadsheet formula injection.
+- **Batch mode:** select any number of active candidates. Each candidate uses its own `search_roles` and `exclusion_keywords`, and its configured resume paths are validated before any work (a missing resume is reported for that candidate only). Failures are isolated per candidate and returned in the per-candidate summary.
+- **Safety:** `dry_run` is the default and only collects/filters/persists leads and prepares drafts. With mock email mode (the default), `dry_run=false` plus `confirmed=true` records simulated (`mock_sent`) deliveries with a throttle delay between them. A batch never dispatches real SMTP email — in real mode it reports `blocked_real_mode` and leaves each delivery to the individually reviewed `/api/outreach/send` flow. Batch simulated sends never consume the real daily budget.
+- **Daily limits:** `DAILY_DELIVERY_LIMIT` (default 50) caps real deliveries per UTC day. The slot is claimed with a single conditional `UPDATE` before SMTP, so concurrent requests cannot both take the last slot; the API returns `429` when the budget is exhausted. Definite pre-send failures release their slot, while uncertain deliveries keep it.
+- **Throttling:** `BATCH_THROTTLE_SECONDS` (default 3) delays between consecutive simulated batch deliveries, and `BATCH_PER_CANDIDATE_LIMIT` (default 10) caps the per-candidate queue.
+
+## Implementation Status (as verified in this repository)
+
+| Area | Status | Notes |
+| :--- | :--- | :--- |
+| Sample pipeline, filtering, extraction, SQLite persistence | Implemented and mock-tested | `data/sample_posts.json` fixtures only. |
+| FastAPI backend, Streamlit dashboard | Implemented; HTTP routes tested, UI not browser-automated | Streamlit widgets compile and import; interactions were not clicked through. |
+| Email preview/send (mock mode) | Implemented and mock-tested | Mock mode is the default; `.example` addresses are blocked outside it. |
+| Real SMTP delivery | Implemented, **not live-tested** | Requires `GMAIL_EMAIL`/`GMAIL_APP_PASSWORD` and `SMTP_ENABLED=true`; blocked in tests. |
+| AI resume customization | Implemented, mock-tested | LLM providers and Word/PDF conversions are mocked; no paid calls in tests. |
+| PDF/DOCX conversions | Partially available | `pdf2docx`/`docx2pdf` are optional; DOCX-to-PDF needs Windows + Microsoft Word. |
+| Follow-ups and IMAP reply sync | Implemented, mock-tested | IMAP/SMTP servers are never contacted by the test suite. |
+| Analytics, HTML report, CSV exports | Implemented and mock-tested | Verified against temporary SQLite databases. |
+| Batch processing | Implemented, dry-run/simulated tested | Real batch dispatch is intentionally blocked. |
+| Live LinkedIn collection | **Blocked** | Needs an approved provider/API and credentials from the company. |
 
 ## Running Tests
 
@@ -221,3 +261,9 @@ To enable live LinkedIn collection later without changing filtering, extraction,
 - **Follow-Ups Are Manual:** one approved real follow-up per outreach record; there is no automated or bulk follow-up sending. Simulated sends are recorded separately (`followup_status = mock_sent`) and never consume real eligibility. An uncertain SMTP outcome blocks automatic retries (state `uncertain`), as does a follow-up reservation that expired without a recorded result, and both need delivery status reconciled manually before the record can be followed up again.
 - **Reply Matching Is Conservative:** threaded replies and `Re:`-subject replies from the same recruiter address are detected; replies sent from a different address without threading headers are not attributed to the outreach.
 - **LLM Value Proposition Not Wired:** the company spec suggests an AI-written follow-up value proposition; this implementation uses a deterministic, fact-only sentence from the stored candidate profile to avoid paid calls and fabrication.
+- **Batch Mode Is Test/Simulated Only:** the company PDF describes an automated batch that dispatches outreach for every candidate. This implementation deliberately keeps real delivery out of batch runs (each real email needs individual review), so a real-mode batch reports `blocked_real_mode` and prepares drafts instead.
+- **Lead Counts Are Global:** leads are stored once regardless of candidate, so per-candidate analytics cover outreach activity while lead totals stay repository-wide.
+- **Reply Rates Depend on IMAP Sync:** replies only become visible after `POST /api/outreach/sync-replies` runs against a configured mailbox; without IMAP credentials the reply counters stay at zero.
+- **Delivery Limits Are Process-Scoped Through SQLite:** the daily counter lives in the local database, so it protects concurrent requests on one installation, not several machines sharing separate databases.
+- **Daily Limit Covers Initial Outreach:** `DAILY_DELIVERY_LIMIT` is enforced on the real initial-outreach flow (`POST /api/outreach/send`). Threaded follow-ups remain individually approved through the Phase 9 endpoint and are not yet counted against the daily budget.
+- **Analytics Are Local and Read-Only:** metrics are computed on demand from the local SQLite tables; there is no scheduled snapshot history, and the HTML/CSV files are generated in memory for download rather than written to disk.

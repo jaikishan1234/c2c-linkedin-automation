@@ -134,3 +134,21 @@ class OutreachHistory(Base):
 
     lead: Mapped[Lead | None] = relationship("Lead")
     candidate_profile: Mapped[Candidate | None] = relationship("Candidate")
+
+
+class DailyDeliveryCounter(Base):
+    """Per-day counter of real (non-simulated) email deliveries.
+
+    Enforced with a single conditional UPDATE so concurrent requests cannot exceed
+    the configured daily delivery limit.
+    """
+
+    __tablename__ = "daily_delivery_counters"
+
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    real_sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )

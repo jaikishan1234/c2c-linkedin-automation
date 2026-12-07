@@ -126,3 +126,115 @@ def test_end_to_end_pipeline_to_mock_outreach(
                 email_from="sender@acme-staffing.com",
             ),
         )
+
+
+def test_phase10_sample_workflow_analytics_report_csv_and_batch(
+    api_client: ASGITestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify the Phase 10 analytics, exports, and safe batch workflow end to end."""
+
+    def _fail_smtp(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("No real SMTP connection may be attempted in the sample workflow")
+
+    monkeypatch.setattr(smtplib, "SMTP", _fail_smtp)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", _fail_smtp)
+    monkeypatch.setenv("EMAIL_MOCK_MODE", "true")
+    monkeypatch.setenv("SMTP_ENABLED", "false")
+
+    pipeline = api_client.post(
+        "/api/pipeline/run",
+        json_body={
+            "include_keywords": ["Java", "C2C"],
+            "exclude_keywords": ["No C2C"],
+            "max_age_hours": 24,
+            "reference_time": "2026-12-05T01:00:00Z",
+        },
+    )
+    assert pipeline.status_code == 200
+    assert pipeline.json()["inserted_count"] > 0
+
+    candidate_resp = api_client.post(
+        "/api/candidates",
+        json_body={
+            "slug": "phase10_cand",
+            "name": "Phase Ten Candidate",
+            "email": "phase10@acme-staffing.com",
+            "primary_role": "Java Developer",
+            "search_roles": ["Java Developer"],
+            "exclusion_keywords": ["Kafka"],
+        },
+    )
+    assert candidate_resp.status_code == 201
+    candidate_id = candidate_resp.json()["id"]
+
+    # Batch dry run uses candidate-specific roles/exclusions and never sends email.
+    batch_resp = api_client.post(
+        "/api/pipeline/batch",
+        json_body={
+            "candidate_ids": [candidate_id],
+            "dry_run": True,
+            "max_age_hours": 1000,
+        },
+    )
+    assert batch_resp.status_code == 200
+    batch = batch_resp.json()
+    assert batch["mode"] == "dry_run"
+    assert batch["real_dispatch_blocked"] is True
+    assert batch["candidates"][0]["status"] == "dry_run"
+    assert batch["candidates"][0]["exclusion_keywords"] == ["Kafka"]
+
+    analytics_resp = api_client.get("/api/analytics")
+    assert analytics_resp.status_code == 200
+    analytics = analytics_resp.json()
+    assert analytics["leads_total"] > 0
+    assert analytics["real"]["sent"] == 0
+    assert analytics["simulated"]["sends"] == 0
+
+    report_resp = api_client.get("/api/analytics/report.html")
+    assert report_resp.status_code == 200
+    assert "analytics_report.html" in report_resp.headers["content-disposition"]
+    assert "--bg: #0b1220" in report_resp.text
+
+    leads_csv = api_client.get("/api/analytics/export/leads.csv")
+    assert leads_csv.status_code == 200
+    assert leads_csv.text.startswith("recruiter_name,recruiter_email,role,post_url,job_description,")
+    assert len(leads_csv.text.strip().splitlines()) == analytics["leads_total"] + 1
+
+    outreach_csv = api_client.get("/api/analytics/export/outreach.csv")
+    assert outreach_csv.status_code == 200
+    assert len(outreach_csv.text.strip().splitlines()) == 1  # header only, no sends yet
+
+    # Simulated single outreach keeps real delivery counters at zero.
+    leads = api_client.get("/api/leads").json()["items"]
+    eligible_lead = next(lead for lead in leads if lead["recruiter_email"])
+    preview = api_client.post(
+        "/api/outreach/preview",
+        json_body={"lead_id": eligible_lead["id"], "candidate_id": candidate_id},
+    ).json()
+    send_resp = api_client.post(
+        "/api/outreach/send",
+        json_body={
+            "recipient_email": preview["recipient_email"],
+            "subject": preview["subject"],
+            "body": preview["body"],
+            "confirmed": True,
+            "lead_id": eligible_lead["id"],
+            "candidate_id": candidate_id,
+        },
+    )
+    assert send_resp.status_code == 200
+    assert send_resp.json()["status"] == "mock_sent"
+
+    updated = api_client.get("/api/analytics").json()
+    assert updated["simulated"]["sends"] == 1
+    assert updated["real"]["sent"] == 0
+    assert updated["daily_delivery"]["real_sent"] == 0
+
+    outreach_csv = api_client.get("/api/analytics/export/outreach.csv")
+    assert "mock_sent" in outreach_csv.text
+
+    # Follow-ups still require a real 'sent' record, so nothing is eligible yet.
+    followups = api_client.get("/api/outreach/followups/eligible")
+    assert followups.status_code == 200
+    assert followups.json()["total"] == 0

@@ -590,6 +590,254 @@ def render_followup_center(client: BackendClient) -> None:
             st.rerun()
 
 
+def render_analytics_dashboard(
+    client: BackendClient,
+    candidates: list[dict[str, Any]] | None = None,
+) -> None:
+    """Render candidate-specific/overall analytics, the HTML report, and CSV exports."""
+    st.subheader("Outreach Analytics")
+
+    scope_options: dict[str, int | None] = {"All candidates": None}
+    for candidate in candidates or []:
+        scope_options[
+            f"#{candidate.get('id')} — {_display_value(candidate.get('name'))} "
+            f"({_display_value(candidate.get('primary_role'))})"
+        ] = int(candidate["id"])
+
+    scope_label = st.selectbox(
+        "Analytics scope",
+        list(scope_options.keys()),
+        key="analytics_scope",
+    )
+    candidate_id = scope_options[scope_label]
+
+    try:
+        summary = client.fetch_analytics(candidate_id=candidate_id)
+    except BackendClientError as exc:
+        st.error(f"Could not load analytics: {exc}")
+        return
+
+    real = summary.get("real") or {}
+    simulated = summary.get("simulated") or {}
+    daily = summary.get("daily_delivery") or {}
+
+    row_one = st.columns(5)
+    row_one[0].metric("Collected Leads", summary.get("leads_total", 0))
+    row_one[1].metric("Unique Recruiters", summary.get("unique_recruiters", 0))
+    row_one[2].metric("Successful Sends", real.get("sent", 0))
+    row_one[3].metric("Failed Sends", real.get("failed", 0))
+    row_one[4].metric("Uncertain Deliveries", real.get("uncertain", 0))
+
+    row_two = st.columns(5)
+    row_two[0].metric("Follow-Ups Sent", real.get("followups", 0))
+    row_two[1].metric("Replies", real.get("replies", 0))
+    row_two[2].metric("Real Reply Rate", f"{real.get('reply_rate', 0.0)}%")
+    row_two[3].metric("Simulated Sends (Test)", simulated.get("sends", 0))
+    row_two[4].metric("Simulated Reply Rate", f"{simulated.get('reply_rate', 0.0)}%")
+
+    if daily:
+        st.caption(
+            f"Real deliveries today: {daily.get('real_sent', 0)}/{daily.get('limit', 0)} "
+            f"({daily.get('remaining', 0)} remaining). Simulated sends are excluded from this limit."
+        )
+    st.caption(
+        "Real and simulated delivery statistics are kept separate; reply rate uses successful "
+        "real sends as the denominator and is 0% when there are none."
+    )
+
+    rows = summary.get("candidates") or []
+    if rows:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Candidate": _display_value(item.get("candidate_name")),
+                        "Real Sent": (item.get("real") or {}).get("sent", 0),
+                        "Failed": (item.get("real") or {}).get("failed", 0),
+                        "Uncertain": (item.get("real") or {}).get("uncertain", 0),
+                        "Follow-Ups": (item.get("real") or {}).get("followups", 0),
+                        "Replies": (item.get("real") or {}).get("replies", 0),
+                        "Reply Rate": f"{(item.get('real') or {}).get('reply_rate', 0.0)}%",
+                        "Simulated": (item.get("simulated") or {}).get("sends", 0),
+                    }
+                    for item in rows
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.info("No outreach activity recorded yet; collected lead counters are shown above.")
+
+    with st.expander("Exports (HTML report and CSV)", expanded=False):
+        export_choice = st.selectbox(
+            "Export",
+            ["analytics_report.html", "recruiters.csv", "email_sent_history.csv"],
+            key="analytics_export_choice",
+        )
+        if st.button("Prepare Export", key="analytics_export_prepare"):
+            try:
+                if export_choice == "analytics_report.html":
+                    content = client.fetch_analytics_report(candidate_id=candidate_id)
+                elif export_choice == "recruiters.csv":
+                    content = client.export_leads_csv()
+                else:
+                    content = client.export_outreach_csv(candidate_id=candidate_id)
+            except BackendClientError as exc:
+                st.error(f"Could not prepare export: {exc}")
+            else:
+                st.session_state["analytics_export"] = {
+                    "name": export_choice,
+                    "content": content,
+                }
+
+        prepared = st.session_state.get("analytics_export")
+        if prepared:
+            mime = "text/html" if prepared["name"].endswith(".html") else "text/csv"
+            st.download_button(
+                f"Download {prepared['name']}",
+                data=prepared["content"],
+                file_name=prepared["name"],
+                mime=mime,
+                key="analytics_export_download",
+            )
+
+
+def render_batch_processing(
+    client: BackendClient,
+    candidates: list[dict[str, Any]] | None = None,
+) -> None:
+    """Render the safe multi-candidate dry-run/simulated batch workflow."""
+    st.subheader("Batch Processing (Test / Dry Run)")
+
+    active_candidates = [c for c in (candidates or []) if c.get("is_active", True)]
+    if not active_candidates:
+        st.info(
+            "Register at least one active candidate before running a batch. "
+            "Batch mode never dispatches real email."
+        )
+        return
+
+    labels = {
+        f"#{candidate.get('id')} — {_display_value(candidate.get('name'))} "
+        f"({_display_value(candidate.get('primary_role'))})": int(candidate["id"])
+        for candidate in active_candidates
+    }
+    selected_labels = st.multiselect(
+        "Active candidates to include",
+        list(labels.keys()),
+        key="batch_candidates",
+    )
+
+    col_a, col_b, col_c = st.columns(3)
+    with col_a:
+        dry_run = st.checkbox(
+            "Dry run (collect, filter, prepare drafts only)",
+            value=True,
+            key="batch_dry_run",
+        )
+    with col_b:
+        per_candidate_limit = st.number_input(
+            "Max recruiters per candidate",
+            min_value=1,
+            max_value=50,
+            value=10,
+            step=1,
+            key="batch_per_candidate",
+        )
+    with col_c:
+        daily_limit = st.number_input(
+            "Daily real-delivery limit",
+            min_value=0,
+            max_value=1000,
+            value=50,
+            step=1,
+            key="batch_daily_limit",
+        )
+
+    throttle_seconds = st.number_input(
+        "Throttle between simulated sends (seconds)",
+        min_value=0.0,
+        max_value=60.0,
+        value=3.0,
+        step=0.5,
+        key="batch_throttle",
+    )
+
+    confirmed = st.checkbox(
+        "I understand batch mode is simulated/test-only and never sends real email.",
+        value=False,
+        key="batch_confirmed",
+    )
+
+    can_run = bool(selected_labels) and (dry_run or confirmed)
+    if st.button("Run Batch", type="primary", disabled=not can_run, key="batch_run"):
+        try:
+            result = client.run_batch(
+                {
+                    "candidate_ids": [labels[label] for label in selected_labels],
+                    "source": "sample",
+                    "dry_run": dry_run,
+                    "confirmed": confirmed,
+                    "daily_limit": int(daily_limit),
+                    "per_candidate_limit": int(per_candidate_limit),
+                    "throttle_seconds": float(throttle_seconds),
+                }
+            )
+        except BackendClientError as exc:
+            st.error(f"Batch run failed: {exc}")
+        else:
+            st.session_state["batch_result"] = result
+
+    result = st.session_state.get("batch_result")
+    if not result:
+        st.caption(
+            "Dry runs persist leads and show per-candidate draft counts. Mock email mode allows "
+            "simulated deliveries (recorded separately from real sends); real delivery requires "
+            "individual review and approval."
+        )
+        return
+
+    st.success(
+        f"Batch {result.get('mode')} run complete: "
+        f"{result.get('total_leads_extracted', 0)} leads extracted, "
+        f"{result.get('total_drafts_prepared', 0)} drafts prepared, "
+        f"{result.get('total_simulated_sends', 0)} simulated sends."
+    )
+    st.caption(
+        f"Real deliveries today: {result.get('real_sent_today', 0)}/"
+        f"{result.get('daily_limit', 0)} "
+        f"({result.get('remaining_real_deliveries', 0)} remaining). "
+        "Batch runs never dispatch real email."
+    )
+
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Candidate": _display_value(item.get("candidate_name")),
+                    "Status": _display_value(item.get("status")),
+                    "Leads": item.get("leads_extracted", 0),
+                    "New Leads": item.get("leads_inserted", 0),
+                    "Pending": item.get("pending_recruiters", 0),
+                    "Drafts": item.get("drafts_prepared", 0),
+                    "Simulated": item.get("simulated_sends", 0),
+                    "Skipped (Contacted)": item.get("skipped_already_contacted", 0),
+                }
+                for item in result.get("candidates") or []
+            ]
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    for item in result.get("candidates") or []:
+        for warning in item.get("warnings") or []:
+            st.warning(f"{_display_value(item.get('candidate_name'))}: {warning}")
+        for error in item.get("errors") or []:
+            st.error(f"{_display_value(item.get('candidate_name'))}: {error}")
+
+
 def render_candidate_management(client: BackendClient) -> None:
     """Render candidate profile listing, creation, editing, and deletion controls."""
     st.subheader("Candidate Profiles")

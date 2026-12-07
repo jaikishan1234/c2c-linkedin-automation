@@ -381,3 +381,111 @@ class CandidateListResponse(BaseModel):
 
     total: int
     items: list[CandidateResponse]
+
+
+class DeliveryBreakdownResponse(BaseModel):
+    """Real or simulated delivery counters with a denominator-safe reply rate."""
+
+    sent: int = 0
+    failed: int = 0
+    uncertain: int = 0
+    in_flight: int = 0
+    followups: int = 0
+    replies: int = 0
+    reply_rate: float = 0.0
+
+
+class SimulatedBreakdownResponse(BaseModel):
+    """Simulated delivery counters, reported separately from real statistics."""
+
+    sends: int = 0
+    replies: int = 0
+    reply_rate: float = 0.0
+
+
+class CandidateAnalyticsResponse(BaseModel):
+    """Per-candidate outreach funnel."""
+
+    candidate_id: int | None = None
+    candidate_name: str = ""
+    real: DeliveryBreakdownResponse = Field(default_factory=DeliveryBreakdownResponse)
+    simulated: SimulatedBreakdownResponse = Field(default_factory=SimulatedBreakdownResponse)
+
+
+class DailyDeliveryResponse(BaseModel):
+    """Today's real-delivery usage against the configured daily limit."""
+
+    day: str
+    real_sent: int
+    limit: int
+    remaining: int
+
+
+class AnalyticsResponse(BaseModel):
+    """Aggregated lead and outreach analytics."""
+
+    generated_at: datetime
+    scope: str = "All candidates"
+    leads_total: int = 0
+    leads_with_email: int = 0
+    unique_recruiters: int = 0
+    real: DeliveryBreakdownResponse = Field(default_factory=DeliveryBreakdownResponse)
+    simulated: SimulatedBreakdownResponse = Field(default_factory=SimulatedBreakdownResponse)
+    candidates: list[CandidateAnalyticsResponse] = Field(default_factory=list)
+    daily_delivery: DailyDeliveryResponse | None = None
+
+
+class BatchRunRequest(BaseModel):
+    """Multi-candidate batch request; dry_run is the safe default."""
+
+    candidate_ids: list[int] | None = Field(default=None, max_length=100)
+    source: Literal["sample", "browser", "linkedin"] = "sample"
+    dry_run: bool = True
+    confirmed: bool = False
+    daily_limit: int | None = Field(default=None, ge=0, le=1000)
+    per_candidate_limit: int | None = Field(default=None, ge=1, le=50)
+    throttle_seconds: float | None = Field(default=None, ge=0, le=60)
+    max_age_hours: float | None = Field(default=24, gt=0)
+
+
+class BatchCandidateSummaryResponse(BaseModel):
+    """Per-candidate outcome of a batch run."""
+
+    candidate_id: int
+    candidate_name: str = ""
+    status: str = "completed"
+    search_roles: list[str] = Field(default_factory=list)
+    exclusion_keywords: list[str] = Field(default_factory=list)
+    resume_configured: bool = False
+    resume_validated: bool = False
+    leads_extracted: int = 0
+    leads_inserted: int = 0
+    leads_duplicate: int = 0
+    pending_recruiters: int = 0
+    drafts_prepared: int = 0
+    simulated_sends: int = 0
+    skipped_already_contacted: int = 0
+    skipped_daily_limit: int = 0
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class BatchRunResponse(BaseModel):
+    """Aggregate outcome of a multi-candidate batch run."""
+
+    mode: Literal["dry_run", "simulated", "real_blocked"]
+    source: str
+    confirmed: bool = False
+    real_dispatch_blocked: bool = True
+    daily_limit: int = 0
+    real_sent_today: int = 0
+    remaining_real_deliveries: int = 0
+    simulated_deliveries: bool = False
+    throttle_seconds: float = 0.0
+    per_candidate_limit: int = 10
+    candidates: list[BatchCandidateSummaryResponse] = Field(default_factory=list)
+    total_leads_extracted: int = 0
+    total_leads_inserted: int = 0
+    total_pending_recruiters: int = 0
+    total_drafts_prepared: int = 0
+    total_simulated_sends: int = 0
