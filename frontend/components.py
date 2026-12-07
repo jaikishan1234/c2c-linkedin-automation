@@ -280,6 +280,7 @@ def render_email_outreach(leads: list[dict[str, Any]], client: BackendClient) ->
                 subject=edited_subject,
                 body=edited_body,
                 confirmed=True,
+                lead_id=selected_id,
             )
             st.success(result.get("message", "Email processed."))
         except BackendClientError as exc:

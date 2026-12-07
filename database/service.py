@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from database.models import Candidate, Lead
+from database.models import Candidate, Lead, OutreachHistory
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CLIENTS_DIR = PROJECT_ROOT / "clients"
@@ -26,6 +27,10 @@ class CandidateValidationError(DatabaseServiceError):
     """Raised when candidate data or resume paths fail validation."""
 
 
+class DuplicateOutreachError(DatabaseServiceError):
+    """Raised when outreach to the same recruiter email was already recorded for a candidate."""
+
+
 class LeadInput(BaseModel):
     """Normalized input payload for persisting a lead."""
 
@@ -35,6 +40,9 @@ class LeadInput(BaseModel):
     recruiter_email: str | None = None
     company: str | None = None
     job_category: str
+    role: str | None = None
+    email_sent_status: str | None = None
+    jd_keywords: list[str] = Field(default_factory=list)
     location: str | None = None
     post_content: str | None = None
     posted_at: str | None = None
@@ -129,6 +137,9 @@ def save_leads(db: Session, leads: Sequence[LeadInput | BaseModel]) -> SaveLeads
                     recruiter_email=_normalize_optional(item.recruiter_email),
                     company=_normalize_optional(item.company),
                     job_category=item.job_category.strip(),
+                    role=_normalize_optional(item.role),
+                    email_sent_status=_normalize_optional(item.email_sent_status) or "pending",
+                    jd_keywords=_normalize_str_list(item.jd_keywords),
                     location=_normalize_optional(item.location),
                     post_content=_normalize_optional(item.post_content),
                     posted_at=_normalize_optional(item.posted_at),
@@ -419,3 +430,149 @@ def delete_candidate(db: Session, candidate_id: int) -> bool:
     except SQLAlchemyError as exc:
         db.rollback()
         raise DatabaseServiceError(f"Failed to delete candidate {candidate_id}: {exc}") from exc
+
+
+def normalize_email(email: str | None) -> str | None:
+    """Trim and lowercase an email address for consistent candidate-level deduplication."""
+    cleaned = _normalize_optional(email)
+    return cleaned.lower() if cleaned else None
+
+
+def is_duplicate_outreach(
+    db: Session,
+    *,
+    candidate_id: int | None,
+    recruiter_email: str | None,
+    include_mock: bool = False,
+) -> bool:
+    """Return True if outreach for (candidate_id, normalized recruiter_email) already exists."""
+    normalized = normalize_email(recruiter_email)
+    if candidate_id is None or not normalized:
+        return False
+
+    statuses = ("sent", "mock_sent") if include_mock else ("sent",)
+    try:
+        stmt = select(OutreachHistory.id).where(
+            OutreachHistory.candidate_id == candidate_id,
+            OutreachHistory.recruiter_email == normalized,
+            OutreachHistory.email_sent_status.in_(statuses),
+        )
+        return db.scalars(stmt).first() is not None
+    except SQLAlchemyError as exc:
+        raise DatabaseServiceError(f"Failed to check outreach deduplication: {exc}") from exc
+
+
+def record_outreach(
+    db: Session,
+    *,
+    recruiter_email: str,
+    subject: str,
+    email_sent_status: str,
+    lead_id: int | None = None,
+    candidate_id: int | None = None,
+    recruiter_name: str | None = None,
+    role: str | None = None,
+    post_url: str | None = None,
+    candidate_name: str | None = None,
+    message_id: str | None = None,
+    timestamp: datetime | None = None,
+) -> OutreachHistory:
+    """Persist an outreach history record and update associated lead status if applicable."""
+    normalized_email = normalize_email(recruiter_email)
+    if not normalized_email:
+        raise DatabaseServiceError("Recruiter email is required to record outreach.")
+
+    status_value = email_sent_status.strip().lower()
+    if candidate_id is not None and status_value in {"sent", "mock_sent"}:
+        if is_duplicate_outreach(
+            db,
+            candidate_id=candidate_id,
+            recruiter_email=normalized_email,
+            include_mock=(status_value == "mock_sent"),
+        ):
+            raise DuplicateOutreachError(
+                f"Outreach already recorded for candidate #{candidate_id} and '{normalized_email}'."
+            )
+
+    resolved_candidate_name = _normalize_optional(candidate_name)
+    if candidate_id is not None and not resolved_candidate_name:
+        candidate_obj = get_candidate_by_id(db, candidate_id)
+        if candidate_obj is not None:
+            resolved_candidate_name = candidate_obj.name
+
+    record = OutreachHistory(
+        lead_id=lead_id,
+        candidate_id=candidate_id,
+        recruiter_name=_normalize_optional(recruiter_name),
+        recruiter_email=normalized_email,
+        role=_normalize_optional(role),
+        post_url=_normalize_optional(post_url),
+        candidate=resolved_candidate_name,
+        email_sent_status=status_value,
+        timestamp=timestamp or datetime.now(timezone.utc),
+        subject=subject.strip(),
+        message_id=_normalize_optional(message_id),
+        followup_count=0,
+        replied=0,
+    )
+
+    try:
+        db.add(record)
+        if lead_id is not None:
+            lead = db.get(Lead, lead_id)
+            if lead is not None and (
+                status_value in {"sent", "failed"}
+                or lead.email_sent_status in {None, "pending"}
+            ):
+                lead.email_sent_status = status_value
+        db.commit()
+        db.refresh(record)
+        return record
+    except IntegrityError as exc:
+        db.rollback()
+        raise DuplicateOutreachError(
+            f"Outreach already recorded for candidate #{candidate_id} and '{normalized_email}'."
+        ) from exc
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise DatabaseServiceError(f"Failed to record outreach history: {exc}") from exc
+
+
+def list_outreach_history(
+    db: Session,
+    *,
+    candidate_id: int | None = None,
+    lead_id: int | None = None,
+    recruiter_email: str | None = None,
+    status: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> list[OutreachHistory]:
+    """Query outreach history records with optional candidate, lead, email, and status filters."""
+    try:
+        stmt = select(OutreachHistory)
+        if candidate_id is not None:
+            stmt = stmt.where(OutreachHistory.candidate_id == candidate_id)
+        if lead_id is not None:
+            stmt = stmt.where(OutreachHistory.lead_id == lead_id)
+        if normalized_email := normalize_email(recruiter_email):
+            stmt = stmt.where(OutreachHistory.recruiter_email == normalized_email)
+        if status and status.strip():
+            stmt = stmt.where(OutreachHistory.email_sent_status == status.strip().lower())
+
+        stmt = (
+            stmt.order_by(OutreachHistory.timestamp.desc(), OutreachHistory.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        return list(db.scalars(stmt).all())
+    except SQLAlchemyError as exc:
+        raise DatabaseServiceError(f"Failed to query outreach history: {exc}") from exc
+
+
+def get_outreach_by_id(db: Session, outreach_id: int) -> OutreachHistory | None:
+    """Retrieve a single outreach history record by ID, or None if not found."""
+    try:
+        return db.get(OutreachHistory, outreach_id)
+    except SQLAlchemyError as exc:
+        raise DatabaseServiceError(f"Failed to fetch outreach record {outreach_id}: {exc}") from exc

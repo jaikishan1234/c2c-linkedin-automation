@@ -145,7 +145,7 @@
 
 ## Phase 6: Database and Outreach History
 
-- **Current Implementation Status:** `PARTIAL` (`Lead` table in `database/models.py` handles lead storage and `post_url`/`post_id` dedup; `email_sent_history` equivalent and status/threading fields are missing).
+- **Current Implementation Status:** `IMPLEMENTED (TESTS NOT YET RUN)` (`OutreachHistory` model, `Lead` extensions for `role`/`email_sent_status`/`jd_keywords`, idempotent SQLite migrations in `database/migrations.py`, candidate-specific normalized email deduplication, mock-safe `POST /api/outreach/send` logging, `GET /api/outreach/history` endpoints, and `tests/test_outreach_history.py` implemented; manual `pytest` execution pending).
 - **PDF Reference:** Section 4.1 (`recruiters.csv` schema, pp. 3–4), Section 4.2 (`email_sent_history.csv` schema, pp. 4–5).
 - **Company Requirements vs. Engineering Decisions:**
   - *Company:* Track `email_sent_status` (`pending`, `sent`, `failed`, `mismatched_role`), `role`, `candidate`, `subject`, `message_id`, `followup_count`, `last_followup_at`, `replied`, and deduplicate outreach by recruiter email per candidate.

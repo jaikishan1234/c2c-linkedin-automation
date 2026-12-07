@@ -47,11 +47,14 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def init_db(target_engine: Engine | None = None) -> None:
-    """Create all database tables if they do not already exist."""
+    """Create all database tables if they do not already exist and run migrations."""
     # Import models so Base.metadata is populated before create_all.
     import database.models  # noqa: F401
+    from database.migrations import run_migrations
 
-    Base.metadata.create_all(bind=target_engine or engine)
+    active_engine = target_engine or engine
+    Base.metadata.create_all(bind=active_engine)
+    run_migrations(active_engine)
 
 
 def get_db() -> Generator[Session, None, None]:

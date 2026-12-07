@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from database.connection import get_db
-from database.service import DatabaseServiceError, get_lead_by_id
+from database.service import (
+    DatabaseServiceError,
+    DuplicateOutreachError,
+    get_candidate_by_id,
+    get_lead_by_id,
+    get_outreach_by_id,
+    is_duplicate_outreach,
+    list_outreach_history,
+    record_outreach,
+)
 from routes.schemas import (
     EmailPreviewRequest,
     EmailPreviewResponse,
     EmailSendRequest,
     EmailSendResponse,
+    OutreachHistoryListResponse,
+    OutreachHistoryResponse,
 )
 from services.email_service import (
     EmailSendError,
@@ -76,21 +87,106 @@ def preview_email(
 
 
 @router.post("/send", response_model=EmailSendResponse)
-def dispatch_email(payload: EmailSendRequest) -> EmailSendResponse:
-    """Send (mock by default) a single user-reviewed and confirmed email."""
+def dispatch_email(
+    payload: EmailSendRequest,
+    db: Session = Depends(get_db),
+) -> EmailSendResponse:
+    """Send (mock by default) a single user-reviewed email and log outreach history."""
+    settings = EmailSettings.from_env()
+    candidate_name: str | None = None
+    recruiter_name = payload.recruiter_name
+    role = payload.role
+    post_url = payload.post_url
+
     try:
+        if payload.candidate_id is not None:
+            candidate = get_candidate_by_id(db, payload.candidate_id)
+            if candidate is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Candidate with id {payload.candidate_id} not found",
+                )
+            candidate_name = candidate.name
+            role = role or candidate.primary_role
+
+        if payload.lead_id is not None:
+            lead = get_lead_by_id(db, payload.lead_id)
+            if lead is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Lead with id {payload.lead_id} not found",
+                )
+            recruiter_name = recruiter_name or lead.recruiter_name
+            post_url = post_url or lead.post_url
+            role = role or lead.role or lead.job_category
+
+        if payload.candidate_id is not None and payload.recipient_email:
+            if is_duplicate_outreach(
+                db,
+                candidate_id=payload.candidate_id,
+                recruiter_email=payload.recipient_email,
+                include_mock=settings.mock_mode,
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Outreach already recorded for candidate #{payload.candidate_id} "
+                        f"and '{payload.recipient_email.strip().lower()}'."
+                    ),
+                )
+
         result = send_email(
             recipient=payload.recipient_email,
             subject=payload.subject,
             body=payload.body,
             confirmed=payload.confirmed,
+            settings=settings,
+        )
+
+        outreach = record_outreach(
+            db,
+            recruiter_email=result.recipient,
+            subject=result.subject,
+            email_sent_status=result.status,
+            lead_id=payload.lead_id,
+            candidate_id=payload.candidate_id,
+            recruiter_name=recruiter_name,
+            role=role,
+            post_url=post_url,
+            candidate_name=candidate_name,
         )
     except EmailValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+    except DuplicateOutreachError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
     except EmailSendError as exc:
+        if payload.recipient_email:
+            try:
+                record_outreach(
+                    db,
+                    recruiter_email=payload.recipient_email,
+                    subject=payload.subject,
+                    email_sent_status="failed",
+                    lead_id=payload.lead_id,
+                    candidate_id=payload.candidate_id,
+                    recruiter_name=recruiter_name,
+                    role=role,
+                    post_url=post_url,
+                    candidate_name=candidate_name,
+                )
+            except DatabaseServiceError:
+                pass
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+    except DatabaseServiceError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(exc),
@@ -102,4 +198,60 @@ def dispatch_email(payload: EmailSendRequest) -> EmailSendResponse:
         recipient=result.recipient,
         subject=result.subject,
         message=result.message,
+        outreach_id=outreach.id,
+        message_id=outreach.message_id,
     )
+
+
+@router.get("/history", response_model=OutreachHistoryListResponse)
+def get_outreach_history(
+    candidate_id: int | None = Query(default=None),
+    lead_id: int | None = Query(default=None),
+    recruiter_email: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+) -> OutreachHistoryListResponse:
+    """List recorded outreach history entries with optional filters."""
+    try:
+        items = list_outreach_history(
+            db,
+            candidate_id=candidate_id,
+            lead_id=lead_id,
+            recruiter_email=recruiter_email,
+            status=status_filter,
+            limit=limit,
+            offset=offset,
+        )
+        return OutreachHistoryListResponse(
+            total=len(items),
+            items=[OutreachHistoryResponse.model_validate(item) for item in items],
+        )
+    except DatabaseServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+
+
+@router.get("/history/{outreach_id}", response_model=OutreachHistoryResponse)
+def retrieve_outreach_record(
+    outreach_id: int,
+    db: Session = Depends(get_db),
+) -> OutreachHistoryResponse:
+    """Retrieve a single outreach history record by ID."""
+    try:
+        record = get_outreach_by_id(db, outreach_id)
+    except DatabaseServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Outreach record with id {outreach_id} not found",
+        )
+    return OutreachHistoryResponse.model_validate(record)

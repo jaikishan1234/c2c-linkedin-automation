@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 class LeadCreateRequest(BaseModel):
@@ -17,6 +17,9 @@ class LeadCreateRequest(BaseModel):
     recruiter_email: EmailStr | None = None
     company: str | None = None
     job_category: str = Field(min_length=1, max_length=100)
+    role: str | None = None
+    email_sent_status: str | None = None
+    jd_keywords: list[str] = Field(default_factory=list)
     location: str | None = None
     post_content: str | None = None
     posted_at: str | None = None
@@ -40,11 +43,18 @@ class LeadResponse(BaseModel):
     recruiter_email: str | None = None
     company: str | None = None
     job_category: str
+    role: str | None = None
+    email_sent_status: str | None = None
     location: str | None = None
     post_content: str | None = None
     posted_at: str | None = None
     jd_keywords: list[str] = Field(default_factory=list)
     created_at: datetime
+
+    @field_validator("jd_keywords", mode="before")
+    @classmethod
+    def _coerce_none_keywords(cls, value: list[str] | None) -> list[str]:
+        return list(value) if value else []
 
 
 class LeadListResponse(BaseModel):
@@ -117,6 +127,11 @@ class EmailSendRequest(BaseModel):
     subject: str = Field(min_length=1)
     body: str = Field(min_length=1)
     confirmed: bool = False
+    lead_id: int | None = None
+    candidate_id: int | None = None
+    recruiter_name: str | None = None
+    role: str | None = None
+    post_url: str | None = None
 
 
 class EmailSendResponse(BaseModel):
@@ -127,6 +142,37 @@ class EmailSendResponse(BaseModel):
     recipient: str
     subject: str
     message: str
+    outreach_id: int | None = None
+    message_id: str | None = None
+
+
+class OutreachHistoryResponse(BaseModel):
+    """Serialized outreach history record returned by API endpoints."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    lead_id: int | None = None
+    candidate_id: int | None = None
+    recruiter_name: str | None = None
+    recruiter_email: str
+    role: str | None = None
+    post_url: str | None = None
+    candidate: str | None = None
+    email_sent_status: str
+    timestamp: datetime
+    subject: str
+    message_id: str | None = None
+    followup_count: int
+    last_followup_at: datetime | None = None
+    replied: int
+
+
+class OutreachHistoryListResponse(BaseModel):
+    """Response wrapper for querying outreach history."""
+
+    total: int
+    items: list[OutreachHistoryResponse]
 
 
 class CandidateCreateRequest(BaseModel):

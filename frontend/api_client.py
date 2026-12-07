@@ -214,6 +214,8 @@ class BackendClient:
         subject: str,
         body: str,
         confirmed: bool,
+        lead_id: int | None = None,
+        candidate_id: int | None = None,
     ) -> dict[str, Any]:
         """Send (mock by default) a confirmed email via POST /api/outreach/send."""
         payload: dict[str, Any] = {
@@ -221,6 +223,8 @@ class BackendClient:
             "subject": subject,
             "body": body,
             "confirmed": confirmed,
+            "lead_id": lead_id,
+            "candidate_id": candidate_id,
         }
         data = self._request("POST", "/api/outreach/send", json_body=payload)
         if not isinstance(data, dict):
