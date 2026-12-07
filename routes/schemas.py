@@ -102,6 +102,7 @@ class EmailPreviewRequest(BaseModel):
     """Request payload for rendering an email preview from a lead or custom fields."""
 
     lead_id: int | None = None
+    candidate_id: int | None = None
     recruiter_name: str | None = None
     recruiter_email: str | None = None
     job_category: str | None = None
@@ -132,6 +133,9 @@ class EmailSendRequest(BaseModel):
     recruiter_name: str | None = None
     role: str | None = None
     post_url: str | None = None
+    cc: list[str] = Field(default_factory=list)
+    bcc: list[str] = Field(default_factory=list)
+    attachment_path: str | None = None
 
 
 class EmailSendResponse(BaseModel):

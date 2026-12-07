@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
@@ -9,13 +11,16 @@ from database.connection import get_db
 from database.service import (
     DatabaseServiceError,
     DuplicateOutreachError,
+    finalize_outreach,
     get_candidate_by_id,
     get_lead_by_id,
     get_outreach_by_id,
     is_duplicate_outreach,
     list_outreach_history,
     record_outreach,
+    reserve_outreach,
 )
+from routes.candidates import get_clients_dir
 from routes.schemas import (
     EmailPreviewRequest,
     EmailPreviewResponse,
@@ -28,6 +33,7 @@ from services.email_service import (
     EmailSendError,
     EmailSettings,
     EmailValidationError,
+    generate_message_id,
     is_valid_email_syntax,
     send_email,
 )
@@ -48,6 +54,7 @@ def preview_email(
     job_category = payload.job_category
     location = payload.location
     post_content = payload.post_content
+    stored_keywords: list[str] = []
 
     if payload.lead_id is not None:
         try:
@@ -68,13 +75,37 @@ def preview_email(
         job_category = job_category or lead.job_category
         location = location or lead.location
         post_content = post_content or lead.post_content
+        stored_keywords = list(lead.jd_keywords or [])
 
+    candidate = None
+    if payload.candidate_id is not None:
+        try:
+            candidate = get_candidate_by_id(db, payload.candidate_id)
+        except DatabaseServiceError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=str(exc),
+            ) from exc
+        if candidate is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Candidate with id {payload.candidate_id} not found",
+            )
+
+    jd_keywords = stored_keywords or extract_jd_keywords(post_content)
     settings = EmailSettings.from_env()
     rendered = render_email_template(
         recruiter_name=recruiter_name,
         job_category=job_category,
         location=location,
-        sender_name=payload.sender_name or settings.sender_name,
+        sender_name=payload.sender_name or (candidate.name if candidate else settings.sender_name),
+        jd_keywords=jd_keywords,
+        candidate_name=candidate.name if candidate else None,
+        candidate_role=candidate.primary_role if candidate else None,
+        candidate_experience=candidate.experience if candidate else None,
+        candidate_location=candidate.location if candidate else None,
+        candidate_work_auth=candidate.work_auth if candidate else None,
+        candidate_availability=candidate.availability if candidate else None,
     )
 
     return EmailPreviewResponse(
@@ -82,7 +113,7 @@ def preview_email(
         body=rendered.body,
         recipient_email=recruiter_email,
         is_valid_recipient=is_valid_email_syntax(recruiter_email),
-        jd_keywords=extract_jd_keywords(post_content),
+        jd_keywords=jd_keywords,
     )
 
 
@@ -90,9 +121,11 @@ def preview_email(
 def dispatch_email(
     payload: EmailSendRequest,
     db: Session = Depends(get_db),
+    clients_dir: Path = Depends(get_clients_dir),
 ) -> EmailSendResponse:
     """Send (mock by default) a single user-reviewed email and log outreach history."""
     settings = EmailSettings.from_env()
+    is_mock = settings.mock_mode or not settings.smtp_enabled
     candidate_name: str | None = None
     recruiter_name = payload.recruiter_name
     role = payload.role
@@ -120,41 +153,94 @@ def dispatch_email(
             post_url = post_url or lead.post_url
             role = role or lead.role or lead.job_category
 
-        if payload.candidate_id is not None and payload.recipient_email:
-            if is_duplicate_outreach(
+        if is_mock:
+            if payload.candidate_id is not None and payload.recipient_email:
+                if is_duplicate_outreach(
+                    db,
+                    candidate_id=payload.candidate_id,
+                    recruiter_email=payload.recipient_email,
+                    include_mock=True,
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            f"Outreach already recorded for candidate #{payload.candidate_id} "
+                            f"and '{payload.recipient_email.strip().lower()}'."
+                        ),
+                    )
+
+            result = send_email(
+                recipient=payload.recipient_email,
+                subject=payload.subject,
+                body=payload.body,
+                confirmed=payload.confirmed,
+                settings=settings,
+                cc=payload.cc,
+                bcc=payload.bcc,
+                attachment_path=payload.attachment_path,
+                attachment_candidate_name=candidate_name,
+                clients_dir=clients_dir,
+            )
+            outreach = record_outreach(
                 db,
+                recruiter_email=result.recipient,
+                subject=result.subject,
+                email_sent_status=result.status,
+                lead_id=payload.lead_id,
                 candidate_id=payload.candidate_id,
+                recruiter_name=recruiter_name,
+                role=role,
+                post_url=post_url,
+                candidate_name=candidate_name,
+            )
+        else:
+            if not payload.recipient_email or not is_valid_email_syntax(payload.recipient_email):
+                raise EmailValidationError("Valid recipient email address is required.")
+
+            msg_id = generate_message_id(settings.email_from)
+            reservation = reserve_outreach(
+                db,
                 recruiter_email=payload.recipient_email,
-                include_mock=settings.mock_mode,
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=(
-                        f"Outreach already recorded for candidate #{payload.candidate_id} "
-                        f"and '{payload.recipient_email.strip().lower()}'."
-                    ),
+                subject=payload.subject,
+                lead_id=payload.lead_id,
+                candidate_id=payload.candidate_id,
+                recruiter_name=recruiter_name,
+                role=role,
+                post_url=post_url,
+                candidate_name=candidate_name,
+                message_id=msg_id,
+            )
+            try:
+                result = send_email(
+                    recipient=payload.recipient_email,
+                    subject=payload.subject,
+                    body=payload.body,
+                    confirmed=payload.confirmed,
+                    settings=settings,
+                    cc=payload.cc,
+                    bcc=payload.bcc,
+                    attachment_path=payload.attachment_path,
+                    attachment_candidate_name=candidate_name,
+                    clients_dir=clients_dir,
+                    message_id=msg_id,
                 )
+            except EmailValidationError:
+                finalize_outreach(db, reservation.id, email_sent_status="failed")
+                raise
+            except EmailSendError as exc:
+                finalize_outreach(
+                    db,
+                    reservation.id,
+                    email_sent_status="uncertain" if exc.uncertain_delivery else "failed",
+                )
+                raise
 
-        result = send_email(
-            recipient=payload.recipient_email,
-            subject=payload.subject,
-            body=payload.body,
-            confirmed=payload.confirmed,
-            settings=settings,
-        )
-
-        outreach = record_outreach(
-            db,
-            recruiter_email=result.recipient,
-            subject=result.subject,
-            email_sent_status=result.status,
-            lead_id=payload.lead_id,
-            candidate_id=payload.candidate_id,
-            recruiter_name=recruiter_name,
-            role=role,
-            post_url=post_url,
-            candidate_name=candidate_name,
-        )
+            outreach = finalize_outreach(
+                db,
+                reservation.id,
+                email_sent_status=result.status,
+                message_id=result.message_id,
+            )
     except EmailValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -166,22 +252,6 @@ def dispatch_email(
             detail=str(exc),
         ) from exc
     except EmailSendError as exc:
-        if payload.recipient_email:
-            try:
-                record_outreach(
-                    db,
-                    recruiter_email=payload.recipient_email,
-                    subject=payload.subject,
-                    email_sent_status="failed",
-                    lead_id=payload.lead_id,
-                    candidate_id=payload.candidate_id,
-                    recruiter_name=recruiter_name,
-                    role=role,
-                    post_url=post_url,
-                    candidate_name=candidate_name,
-                )
-            except DatabaseServiceError:
-                pass
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(exc),

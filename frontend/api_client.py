@@ -164,11 +164,13 @@ class BackendClient:
         self,
         *,
         lead_id: int,
+        candidate_id: int | None = None,
         sender_name: str | None = None,
     ) -> dict[str, Any]:
         """Generate an email subject/body preview via POST /api/outreach/preview."""
         payload: dict[str, Any] = {
             "lead_id": lead_id,
+            "candidate_id": candidate_id,
             "sender_name": sender_name or None,
         }
         data = self._request("POST", "/api/outreach/preview", json_body=payload)
@@ -216,6 +218,9 @@ class BackendClient:
         confirmed: bool,
         lead_id: int | None = None,
         candidate_id: int | None = None,
+        cc: list[str] | None = None,
+        bcc: list[str] | None = None,
+        attachment_path: str | None = None,
     ) -> dict[str, Any]:
         """Send (mock by default) a confirmed email via POST /api/outreach/send."""
         payload: dict[str, Any] = {
@@ -225,6 +230,9 @@ class BackendClient:
             "confirmed": confirmed,
             "lead_id": lead_id,
             "candidate_id": candidate_id,
+            "cc": cc or [],
+            "bcc": bcc or [],
+            "attachment_path": attachment_path or None,
         }
         data = self._request("POST", "/api/outreach/send", json_body=payload)
         if not isinstance(data, dict):

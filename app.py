@@ -173,7 +173,7 @@ def main() -> None:
     st.divider()
     render_lead_details(leads, client)
     st.divider()
-    render_email_outreach(leads, client)
+    render_email_outreach(leads, client, candidate_id=selected_candidate_id)
     st.divider()
     render_candidate_management(client)
 

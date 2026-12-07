@@ -178,7 +178,12 @@ def render_lead_details(leads: list[dict[str, Any]], client: BackendClient) -> N
     )
 
 
-def render_email_outreach(leads: list[dict[str, Any]], client: BackendClient) -> None:
+def render_email_outreach(
+    leads: list[dict[str, Any]],
+    client: BackendClient,
+    *,
+    candidate_id: int | None = None,
+) -> None:
     """Render email template preview, editing, and user-approved sending controls."""
     st.subheader("Email Preview & Outreach")
     if not leads:
@@ -209,19 +214,22 @@ def render_email_outreach(leads: list[dict[str, Any]], client: BackendClient) ->
             placeholder="Your Name / Consulting Team",
         )
 
-    if st.session_state.get("outreach_loaded_lead_id") != selected_id:
+    preview_key = (selected_id, candidate_id)
+    if st.session_state.get("outreach_loaded_key") != preview_key:
         try:
             preview = client.preview_email(
                 lead_id=selected_id,
+                candidate_id=candidate_id,
                 sender_name=sender_name.strip() or None,
             )
-            st.session_state["outreach_loaded_lead_id"] = selected_id
+            st.session_state["outreach_loaded_key"] = preview_key
             st.session_state["outreach_recipient"] = preview.get("recipient_email") or ""
             st.session_state["outreach_is_valid_recipient"] = bool(
                 preview.get("is_valid_recipient", False)
             )
             st.session_state["outreach_subject"] = preview.get("subject", "")
             st.session_state["outreach_body"] = preview.get("body", "")
+            st.session_state["outreach_jd_keywords"] = preview.get("jd_keywords") or []
             st.session_state["outreach_confirmed"] = False
         except BackendClientError as exc:
             st.error(f"Could not generate email preview: {exc}")
@@ -231,6 +239,7 @@ def render_email_outreach(leads: list[dict[str, Any]], client: BackendClient) ->
         try:
             preview = client.preview_email(
                 lead_id=selected_id,
+                candidate_id=candidate_id,
                 sender_name=sender_name.strip() or None,
             )
             st.session_state["outreach_recipient"] = preview.get("recipient_email") or ""
@@ -239,9 +248,14 @@ def render_email_outreach(leads: list[dict[str, Any]], client: BackendClient) ->
             )
             st.session_state["outreach_subject"] = preview.get("subject", "")
             st.session_state["outreach_body"] = preview.get("body", "")
+            st.session_state["outreach_jd_keywords"] = preview.get("jd_keywords") or []
             st.session_state["outreach_confirmed"] = False
         except BackendClientError as exc:
             st.error(f"Could not regenerate email preview: {exc}")
+
+    jd_keywords = st.session_state.get("outreach_jd_keywords") or []
+    if jd_keywords:
+        st.caption(f"Matched JD Keywords: {', '.join(jd_keywords)}")
 
     recipient = st.session_state.get("outreach_recipient", "")
     is_valid_recipient = bool(st.session_state.get("outreach_is_valid_recipient", False))
@@ -255,6 +269,18 @@ def render_email_outreach(leads: list[dict[str, Any]], client: BackendClient) ->
 
     edited_subject = st.text_input("Email Subject", key="outreach_subject")
     edited_body = st.text_area("Email Body", key="outreach_body", height=220)
+
+    col_cc, col_bcc, col_attach = st.columns(3)
+    with col_cc:
+        cc_raw = st.text_input("CC (comma-separated)", key="outreach_cc")
+    with col_bcc:
+        bcc_raw = st.text_input("BCC (comma-separated)", key="outreach_bcc")
+    with col_attach:
+        attachment_path = st.text_input(
+            "PDF Resume Attachment (clients/...)",
+            key="outreach_attachment",
+            placeholder="clients/candidate_resume.pdf",
+        )
 
     with st.expander("Rendered Email Preview", expanded=True):
         st.markdown(f"**To:** {_display_value(recipient, 'No valid recipient')}")
@@ -281,6 +307,10 @@ def render_email_outreach(leads: list[dict[str, Any]], client: BackendClient) ->
                 body=edited_body,
                 confirmed=True,
                 lead_id=selected_id,
+                candidate_id=candidate_id,
+                cc=_split_csv(cc_raw),
+                bcc=_split_csv(bcc_raw),
+                attachment_path=attachment_path.strip() or None,
             )
             st.success(result.get("message", "Email processed."))
         except BackendClientError as exc:

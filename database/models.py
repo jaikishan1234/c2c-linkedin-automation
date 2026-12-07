@@ -92,7 +92,9 @@ class OutreachHistory(Base):
             "candidate_id",
             "recruiter_email",
             unique=True,
-            sqlite_where=text("candidate_id IS NOT NULL AND email_sent_status = 'sent'"),
+            sqlite_where=text(
+                "candidate_id IS NOT NULL AND email_sent_status IN ('sending', 'sent', 'uncertain')"
+            ),
         ),
     )
 

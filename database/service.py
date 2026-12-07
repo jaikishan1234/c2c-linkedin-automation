@@ -432,6 +432,14 @@ def delete_candidate(db: Session, candidate_id: int) -> bool:
         raise DatabaseServiceError(f"Failed to delete candidate {candidate_id}: {exc}") from exc
 
 
+def _is_unique_constraint_violation(exc: IntegrityError) -> bool:
+    """Return True when an IntegrityError is a uniqueness conflict rather than a FK violation."""
+    message = str(getattr(exc, "orig", exc)).lower()
+    if "foreign key" in message:
+        return False
+    return any(marker in message for marker in ("unique", "duplicate key"))
+
+
 def normalize_email(email: str | None) -> str | None:
     """Trim and lowercase an email address for consistent candidate-level deduplication."""
     cleaned = _normalize_optional(email)
@@ -450,7 +458,11 @@ def is_duplicate_outreach(
     if candidate_id is None or not normalized:
         return False
 
-    statuses = ("sent", "mock_sent") if include_mock else ("sent",)
+    statuses = (
+        ("sending", "sent", "uncertain", "mock_sent")
+        if include_mock
+        else ("sending", "sent", "uncertain")
+    )
     try:
         stmt = select(OutreachHistory.id).where(
             OutreachHistory.candidate_id == candidate_id,
@@ -530,9 +542,11 @@ def record_outreach(
         return record
     except IntegrityError as exc:
         db.rollback()
-        raise DuplicateOutreachError(
-            f"Outreach already recorded for candidate #{candidate_id} and '{normalized_email}'."
-        ) from exc
+        if _is_unique_constraint_violation(exc):
+            raise DuplicateOutreachError(
+                f"Outreach already recorded for candidate #{candidate_id} and '{normalized_email}'."
+            ) from exc
+        raise DatabaseServiceError(f"Failed to record outreach history: {exc}") from exc
     except SQLAlchemyError as exc:
         db.rollback()
         raise DatabaseServiceError(f"Failed to record outreach history: {exc}") from exc
@@ -576,3 +590,89 @@ def get_outreach_by_id(db: Session, outreach_id: int) -> OutreachHistory | None:
         return db.get(OutreachHistory, outreach_id)
     except SQLAlchemyError as exc:
         raise DatabaseServiceError(f"Failed to fetch outreach record {outreach_id}: {exc}") from exc
+
+
+def reserve_outreach(
+    db: Session,
+    *,
+    recruiter_email: str,
+    subject: str,
+    lead_id: int | None = None,
+    candidate_id: int | None = None,
+    recruiter_name: str | None = None,
+    role: str | None = None,
+    post_url: str | None = None,
+    candidate_name: str | None = None,
+    message_id: str | None = None,
+) -> OutreachHistory:
+    """Atomically reserve an outreach slot ('sending') before real SMTP dispatch."""
+    normalized_email = normalize_email(recruiter_email)
+    if not normalized_email:
+        raise DatabaseServiceError("Recruiter email is required to reserve outreach.")
+
+    resolved_candidate_name = _normalize_optional(candidate_name)
+    if candidate_id is not None and not resolved_candidate_name:
+        candidate_obj = get_candidate_by_id(db, candidate_id)
+        if candidate_obj is not None:
+            resolved_candidate_name = candidate_obj.name
+
+    record = OutreachHistory(
+        lead_id=lead_id,
+        candidate_id=candidate_id,
+        recruiter_name=_normalize_optional(recruiter_name),
+        recruiter_email=normalized_email,
+        role=_normalize_optional(role),
+        post_url=_normalize_optional(post_url),
+        candidate=resolved_candidate_name,
+        email_sent_status="sending",
+        timestamp=datetime.now(timezone.utc),
+        subject=subject.strip(),
+        message_id=_normalize_optional(message_id),
+        followup_count=0,
+        replied=0,
+    )
+    try:
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+        return record
+    except IntegrityError as exc:
+        db.rollback()
+        if _is_unique_constraint_violation(exc):
+            raise DuplicateOutreachError(
+                f"Outreach already in progress or sent for candidate #{candidate_id} and '{normalized_email}'."
+            ) from exc
+        raise DatabaseServiceError(f"Failed to reserve outreach slot: {exc}") from exc
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise DatabaseServiceError(f"Failed to reserve outreach slot: {exc}") from exc
+
+
+def finalize_outreach(
+    db: Session,
+    outreach_id: int,
+    *,
+    email_sent_status: str,
+    message_id: str | None = None,
+) -> OutreachHistory:
+    """Update a reserved outreach record to 'sent', 'failed', or 'uncertain'."""
+    record = get_outreach_by_id(db, outreach_id)
+    if record is None:
+        raise DatabaseServiceError(f"Outreach reservation {outreach_id} not found.")
+
+    status_value = email_sent_status.strip().lower()
+    record.email_sent_status = status_value
+    if message_id:
+        record.message_id = message_id.strip()
+
+    try:
+        if record.lead_id is not None and status_value in {"sent", "failed", "uncertain"}:
+            lead = db.get(Lead, record.lead_id)
+            if lead is not None:
+                lead.email_sent_status = status_value
+        db.commit()
+        db.refresh(record)
+        return record
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise DatabaseServiceError(f"Failed to finalize outreach {outreach_id}: {exc}") from exc

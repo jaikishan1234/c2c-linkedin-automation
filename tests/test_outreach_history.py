@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from database.connection import create_db_engine, init_db
 from database.models import Lead
 from database.service import (
+    DatabaseServiceError,
     DuplicateOutreachError,
     create_candidate,
     is_duplicate_outreach,
@@ -189,6 +190,21 @@ def test_candidate_specific_normalized_dedup_and_mock_distinction(
     )
     assert cand_b_rec.candidate_id == cand_b.id
     assert len(list_outreach_history(temp_db_session, candidate_id=cand_a.id)) == 2
+
+
+def test_record_outreach_foreign_key_violation_is_not_reported_as_duplicate(
+    temp_db_session: Session,
+) -> None:
+    with pytest.raises(DatabaseServiceError) as exc_info:
+        record_outreach(
+            temp_db_session,
+            recruiter_email="recruiter@agency.example",
+            subject="Subject",
+            email_sent_status="sent",
+            candidate_id=424242,
+        )
+    assert not isinstance(exc_info.value, DuplicateOutreachError)
+    assert list_outreach_history(temp_db_session, candidate_id=424242) == []
 
 
 def test_outreach_history_api_and_mock_workflow(api_client: ASGITestClient) -> None:

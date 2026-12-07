@@ -7,7 +7,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 from dotenv import load_dotenv
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 load_dotenv()
@@ -35,11 +35,21 @@ def _ensure_sqlite_directory(database_url: str) -> None:
 
 
 def create_db_engine(database_url: str | None = None) -> Engine:
-    """Create a SQLAlchemy engine configured for SQLite."""
+    """Create a SQLAlchemy engine configured for SQLite with foreign keys enabled."""
     url = database_url or get_database_url()
     _ensure_sqlite_directory(url)
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    return create_engine(url, connect_args=connect_args)
+    created_engine = create_engine(url, connect_args=connect_args)
+
+    if url.startswith("sqlite"):
+
+        @event.listens_for(created_engine, "connect")
+        def _set_sqlite_pragma(dbapi_connection: object, _connection_record: object) -> None:
+            cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    return created_engine
 
 
 engine = create_db_engine()

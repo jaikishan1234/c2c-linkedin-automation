@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 DEFAULT_SUBJECT_TEMPLATE = "Regarding {{job_category}} Opportunity"
@@ -41,21 +42,74 @@ def _fallback(value: str | None, default: str) -> str:
     return cleaned if cleaned else default
 
 
+def build_jd_hook(jd_keywords: Sequence[str] | None) -> str:
+    """Build a contextual hook sentence from up to three extracted JD keywords."""
+    cleaned = [kw.strip() for kw in (jd_keywords or []) if kw and kw.strip()][:3]
+    if not cleaned:
+        return ""
+    if len(cleaned) == 1:
+        joined = cleaned[0]
+    elif len(cleaned) == 2:
+        joined = f"{cleaned[0]} and {cleaned[1]}"
+    else:
+        joined = f"{cleaned[0]}, {cleaned[1]}, and {cleaned[2]}"
+    return f"My hands-on experience with {joined} maps directly to what you are looking for."
+
+
+def _build_candidate_summary(
+    *,
+    candidate_name: str | None = None,
+    candidate_role: str | None = None,
+    candidate_experience: str | None = None,
+    candidate_location: str | None = None,
+    candidate_work_auth: str | None = None,
+    candidate_availability: str | None = None,
+) -> str:
+    details: list[str] = []
+    if candidate_role and candidate_role.strip():
+        details.append(f"Role: {candidate_role.strip()}")
+    if candidate_experience and candidate_experience.strip():
+        details.append(f"Experience: {candidate_experience.strip()}")
+    if candidate_location and candidate_location.strip():
+        details.append(f"Location: {candidate_location.strip()}")
+    if candidate_work_auth and candidate_work_auth.strip():
+        details.append(f"Work Auth: {candidate_work_auth.strip()}")
+    if candidate_availability and candidate_availability.strip():
+        details.append(f"Availability: {candidate_availability.strip()}")
+
+    if not details:
+        return ""
+    header = (
+        f"Candidate Profile ({candidate_name.strip()}):"
+        if candidate_name and candidate_name.strip()
+        else "Candidate Profile:"
+    )
+    return header + "\n" + " | ".join(details)
+
+
 def render_email_template(
     *,
     recruiter_name: str | None = None,
     job_category: str | None = None,
     location: str | None = None,
     sender_name: str | None = None,
+    jd_keywords: Sequence[str] | None = None,
+    candidate_name: str | None = None,
+    candidate_role: str | None = None,
+    candidate_experience: str | None = None,
+    candidate_location: str | None = None,
+    candidate_work_auth: str | None = None,
+    candidate_availability: str | None = None,
     template: EmailTemplate | None = None,
 ) -> RenderedEmail:
-    """Render subject and body templates with safe fallbacks for missing fields."""
+    """Render subject and body templates with JD hooks and optional candidate details."""
     active = template or EmailTemplate()
+    resolved_sender = _fallback(sender_name or candidate_name, "Consulting Team")
     replacements = {
         "{{recruiter_name}}": _fallback(recruiter_name, "Hiring Team"),
         "{{job_category}}": _fallback(job_category, "C2C"),
         "{{location}}": _fallback(location, "your listed location"),
-        "{{sender_name}}": _fallback(sender_name, "Consulting Team"),
+        "{{sender_name}}": resolved_sender,
     }
 
     subject = active.subject_template
@@ -63,5 +117,28 @@ def render_email_template(
     for token, value in replacements.items():
         subject = subject.replace(token, value)
         body = body.replace(token, value)
+
+    extra_sections = [
+        section
+        for section in (
+            build_jd_hook(jd_keywords),
+            _build_candidate_summary(
+                candidate_name=candidate_name,
+                candidate_role=candidate_role,
+                candidate_experience=candidate_experience,
+                candidate_location=candidate_location,
+                candidate_work_auth=candidate_work_auth,
+                candidate_availability=candidate_availability,
+            ),
+        )
+        if section
+    ]
+    if extra_sections:
+        anchor = "I would like to connect and discuss this opportunity further."
+        insertion = "\n\n".join(extra_sections)
+        if anchor in body:
+            body = body.replace(anchor, f"{insertion}\n\n{anchor}", 1)
+        else:
+            body = f"{body.rstrip()}\n\n{insertion}"
 
     return RenderedEmail(subject=subject.strip(), body=body.strip())

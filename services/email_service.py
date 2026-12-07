@@ -1,16 +1,24 @@
-"""Email validation, mock sending (default), and optional SMTP dispatch."""
+"""Email validation, mock sending (default), and Gmail SMTP dispatch."""
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import smtplib
+import time
+import unicodedata
+from collections.abc import Sequence
 from email.message import EmailMessage
+from email.utils import make_msgid
+from pathlib import Path
 from typing import Literal
 
 from dotenv import load_dotenv
 from email_validator import EmailNotValidError, validate_email
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from database.service import CandidateValidationError, DEFAULT_CLIENTS_DIR, validate_resume_paths
 
 load_dotenv()
 
@@ -24,11 +32,15 @@ _PLACEHOLDER_DOMAINS = frozenset({
 
 
 class EmailValidationError(Exception):
-    """Raised when an email address, confirmation, or payload is invalid."""
+    """Raised when an email address, confirmation, attachment, or payload is invalid."""
 
 
 class EmailSendError(Exception):
-    """Raised when SMTP dispatch fails."""
+    """Raised when SMTP dispatch fails or has an uncertain delivery outcome."""
+
+    def __init__(self, message: str, *, uncertain_delivery: bool = False) -> None:
+        super().__init__(message)
+        self.uncertain_delivery = uncertain_delivery
 
 
 class EmailSettings(BaseModel):
@@ -38,10 +50,12 @@ class EmailSettings(BaseModel):
     smtp_enabled: bool = False
     smtp_host: str = ""
     smtp_port: int = 587
+    smtp_ssl_port: int = 465
     smtp_user: str = ""
     smtp_password: str = ""
     email_from: str = ""
     sender_name: str = "Consulting Team"
+    admin_bcc_email: str | None = None
 
     @classmethod
     def from_env(cls) -> EmailSettings:
@@ -49,20 +63,37 @@ class EmailSettings(BaseModel):
         mock_raw = os.getenv("EMAIL_MOCK_MODE", "true").strip().lower()
         smtp_raw = os.getenv("SMTP_ENABLED", "false").strip().lower()
         port_raw = os.getenv("SMTP_PORT", "587").strip()
+        ssl_port_raw = os.getenv("SMTP_SSL_PORT", "465").strip()
         try:
             port = int(port_raw) if port_raw else 587
         except ValueError:
             port = 587
+        try:
+            ssl_port = int(ssl_port_raw) if ssl_port_raw else 465
+        except ValueError:
+            ssl_port = 465
+
+        gmail_email = os.getenv("GMAIL_EMAIL", "").strip()
+        gmail_app_password = os.getenv("GMAIL_APP_PASSWORD", "").strip()
+        smtp_user = os.getenv("SMTP_USER", "").strip() or gmail_email
+        smtp_password = os.getenv("SMTP_PASSWORD", "").strip() or gmail_app_password
+        email_from = os.getenv("EMAIL_FROM", "").strip() or gmail_email or smtp_user
+        smtp_host = os.getenv("SMTP_HOST", "").strip() or (
+            "smtp.gmail.com" if (gmail_email or gmail_app_password) else ""
+        )
+        admin_bcc = os.getenv("ADMIN_BCC_EMAIL", "").strip() or None
 
         return cls(
             mock_mode=mock_raw not in {"false", "0", "no"},
             smtp_enabled=smtp_raw in {"true", "1", "yes"},
-            smtp_host=os.getenv("SMTP_HOST", "").strip(),
+            smtp_host=smtp_host,
             smtp_port=port,
-            smtp_user=os.getenv("SMTP_USER", "").strip(),
-            smtp_password=os.getenv("SMTP_PASSWORD", "").strip(),
-            email_from=os.getenv("EMAIL_FROM", "").strip(),
+            smtp_ssl_port=ssl_port,
+            smtp_user=smtp_user,
+            smtp_password=smtp_password,
+            email_from=email_from,
             sender_name=os.getenv("SENDER_NAME", "Consulting Team").strip() or "Consulting Team",
+            admin_bcc_email=admin_bcc,
         )
 
 
@@ -75,6 +106,10 @@ class EmailSendResult(BaseModel):
     subject: str
     body: str
     message: str
+    message_id: str | None = None
+    cc: list[str] = Field(default_factory=list)
+    bcc: list[str] = Field(default_factory=list)
+    attachment_filename: str | None = None
 
 
 def is_valid_email_syntax(email: str | None) -> bool:
@@ -99,6 +134,22 @@ def validate_recipient_email(email: str | None) -> str:
         raise EmailValidationError(f"Invalid recipient email address: {exc}") from exc
 
 
+def _normalize_email_list(addresses: Sequence[str] | str | None) -> list[str]:
+    if not addresses:
+        return []
+    raw_items = [addresses] if isinstance(addresses, str) else list(addresses)
+    normalized: list[str] = []
+    for item in raw_items:
+        for part in str(item).split(","):
+            cleaned = part.strip()
+            if not cleaned:
+                continue
+            addr = validate_recipient_email(cleaned)
+            if addr not in normalized:
+                normalized.append(addr)
+    return normalized
+
+
 def is_fictional_or_placeholder_email(email: str) -> bool:
     """Return True for reserved fictional/test domains such as *.example or example.com."""
     domain = email.rsplit("@", maxsplit=1)[-1].lower()
@@ -111,6 +162,102 @@ def is_fictional_or_placeholder_email(email: str) -> bool:
     )
 
 
+def generate_message_id(email_from: str | None = None) -> str:
+    """Generate a unique RFC-2822 Message-ID for threaded follow-ups."""
+    domain: str | None = None
+    if email_from and "@" in email_from:
+        domain = email_from.rsplit("@", maxsplit=1)[-1].strip() or None
+    return make_msgid(domain=domain)
+
+
+def sanitize_attachment_filename(
+    candidate_name: str | None = None,
+    *,
+    timestamp: int | None = None,
+) -> str:
+    """Build an ASCII-safe timestamped PDF attachment filename."""
+    ts = int(time.time()) if timestamp is None else timestamp
+    ascii_name = (
+        unicodedata.normalize("NFKD", candidate_name or "")
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    )
+    safe_prefix = re.sub(r"[^A-Za-z0-9]+", "_", ascii_name).strip("_") or "Candidate"
+    return f"{safe_prefix}_Resume_{ts}.pdf"
+
+
+def resolve_validated_pdf_attachment(
+    attachment_path: str,
+    *,
+    clients_dir: Path | None = None,
+) -> Path:
+    """Validate that an attachment is an existing PDF inside the permitted clients directory."""
+    allowed_root = (clients_dir or DEFAULT_CLIENTS_DIR).resolve()
+    try:
+        validated = validate_resume_paths([attachment_path], clients_dir=allowed_root)
+    except CandidateValidationError as exc:
+        raise EmailValidationError(str(exc)) from exc
+
+    rel_or_abs = Path(validated[0])
+    if rel_or_abs.suffix.lower() != ".pdf":
+        raise EmailValidationError(
+            f"Only PDF attachments are supported for email outreach: {attachment_path}"
+        )
+
+    if rel_or_abs.is_absolute():
+        return rel_or_abs.resolve()
+    if rel_or_abs.parts and rel_or_abs.parts[0].lower() == allowed_root.name.lower():
+        return (allowed_root.parent / rel_or_abs).resolve()
+    return (allowed_root / rel_or_abs).resolve()
+
+
+def _send_with_starttls(
+    msg: EmailMessage,
+    host: str,
+    port: int,
+    user: str,
+    password: str,
+) -> None:
+    send_attempted = False
+    try:
+        with smtplib.SMTP(host, port, timeout=15) as server:
+            server.starttls()
+            if user and password:
+                server.login(user, password)
+            send_attempted = True
+            server.send_message(msg)
+    except smtplib.SMTPAuthenticationError as exc:
+        raise EmailSendError(f"SMTP authentication failed: {exc}", uncertain_delivery=False) from exc
+    except (OSError, smtplib.SMTPException) as exc:
+        raise EmailSendError(
+            f"SMTP send failed: {exc}",
+            uncertain_delivery=send_attempted,
+        ) from exc
+
+
+def _send_with_ssl(
+    msg: EmailMessage,
+    host: str,
+    port: int,
+    user: str,
+    password: str,
+) -> None:
+    send_attempted = False
+    try:
+        with smtplib.SMTP_SSL(host, port, timeout=15) as server:
+            if user and password:
+                server.login(user, password)
+            send_attempted = True
+            server.send_message(msg)
+    except smtplib.SMTPAuthenticationError as exc:
+        raise EmailSendError(f"SMTP SSL authentication failed: {exc}", uncertain_delivery=False) from exc
+    except (OSError, smtplib.SMTPException) as exc:
+        raise EmailSendError(
+            f"SMTP SSL send failed: {exc}",
+            uncertain_delivery=send_attempted,
+        ) from exc
+
+
 def send_email(
     *,
     recipient: str | None,
@@ -118,8 +265,14 @@ def send_email(
     body: str,
     confirmed: bool = False,
     settings: EmailSettings | None = None,
+    cc: Sequence[str] | str | None = None,
+    bcc: Sequence[str] | str | None = None,
+    attachment_path: str | None = None,
+    attachment_candidate_name: str | None = None,
+    clients_dir: Path | None = None,
+    message_id: str | None = None,
 ) -> EmailSendResult:
-    """Simulate (default) or send an email after explicit user confirmation."""
+    """Simulate (default) or send an email via Gmail SMTP after explicit user confirmation."""
     if not confirmed:
         raise EmailValidationError("Explicit user confirmation is required before sending.")
 
@@ -132,6 +285,21 @@ def send_email(
         raise EmailValidationError("Email body cannot be empty.")
 
     active = settings or EmailSettings.from_env()
+    cc_list = _normalize_email_list(cc)
+    bcc_list = _normalize_email_list(bcc)
+    if active.admin_bcc_email:
+        for admin_addr in _normalize_email_list(active.admin_bcc_email):
+            if admin_addr not in bcc_list:
+                bcc_list.append(admin_addr)
+
+    resolved_pdf: Path | None = None
+    attachment_filename: str | None = None
+    if attachment_path and attachment_path.strip():
+        resolved_pdf = resolve_validated_pdf_attachment(
+            attachment_path.strip(),
+            clients_dir=clients_dir,
+        )
+        attachment_filename = sanitize_attachment_filename(attachment_candidate_name)
 
     if active.mock_mode or not active.smtp_enabled:
         logger.info(
@@ -147,35 +315,82 @@ def send_email(
             subject=clean_subject,
             body=clean_body,
             message=f"Mock email simulated for {normalized_recipient} (no external SMTP contacted).",
+            message_id=None,
+            cc=cc_list,
+            bcc=bcc_list,
+            attachment_filename=attachment_filename,
         )
 
-    if is_fictional_or_placeholder_email(normalized_recipient):
-        raise EmailValidationError(
-            f"Refusing to send real email to fictional or placeholder address: {normalized_recipient}"
-        )
+    for addr in [normalized_recipient, *cc_list, *bcc_list]:
+        if is_fictional_or_placeholder_email(addr):
+            raise EmailValidationError(
+                f"Refusing to send real email to fictional or placeholder address: {addr}"
+            )
 
     if not active.smtp_host or not active.email_from:
-        raise EmailSendError("SMTP_HOST and EMAIL_FROM must be configured for real SMTP sending.")
+        raise EmailSendError("SMTP_HOST and EMAIL_FROM (or GMAIL_EMAIL) must be configured for real SMTP sending.")
 
+    msg_id = message_id or generate_message_id(active.email_from)
     msg = EmailMessage()
     msg["From"] = active.email_from
     msg["To"] = normalized_recipient
+    if cc_list:
+        msg["Cc"] = ", ".join(cc_list)
+    if bcc_list:
+        msg["Bcc"] = ", ".join(bcc_list)
     msg["Subject"] = clean_subject
+    msg["Message-ID"] = msg_id
     msg.set_content(clean_body)
 
-    try:
-        with smtplib.SMTP(active.smtp_host, active.smtp_port, timeout=15) as server:
-            server.starttls()
-            if active.smtp_user and active.smtp_password:
-                server.login(active.smtp_user, active.smtp_password)
-            server.send_message(msg)
-    except (OSError, smtplib.SMTPException) as exc:
-        raise EmailSendError(f"SMTP send failed: {exc}") from exc
+    if resolved_pdf is not None and attachment_filename is not None:
+        msg.add_attachment(
+            resolved_pdf.read_bytes(),
+            maintype="application",
+            subtype="pdf",
+            filename=attachment_filename,
+        )
+
+    if active.smtp_port == 465:
+        _send_with_ssl(msg, active.smtp_host, active.smtp_port, active.smtp_user, active.smtp_password)
+    elif active.smtp_port == 587:
+        try:
+            _send_with_starttls(
+                msg,
+                active.smtp_host,
+                active.smtp_port,
+                active.smtp_user,
+                active.smtp_password,
+            )
+        except EmailSendError as exc:
+            if exc.uncertain_delivery or "authentication failed" in str(exc).lower():
+                raise
+            logger.warning(
+                "STARTTLS on %s:%s failed before send; falling back to SSL on port %s",
+                active.smtp_host,
+                active.smtp_port,
+                active.smtp_ssl_port,
+            )
+            _send_with_ssl(
+                msg,
+                active.smtp_host,
+                active.smtp_ssl_port,
+                active.smtp_user,
+                active.smtp_password,
+            )
+    else:
+        _send_with_starttls(
+            msg,
+            active.smtp_host,
+            active.smtp_port,
+            active.smtp_user,
+            active.smtp_password,
+        )
 
     logger.info(
-        "Email sent via SMTP | recipient=%s | subject=%r",
+        "Email sent via SMTP | recipient=%s | subject=%r | message_id=%s",
         normalized_recipient,
         clean_subject,
+        msg_id,
     )
     return EmailSendResult(
         status="sent",
@@ -184,4 +399,8 @@ def send_email(
         subject=clean_subject,
         body=clean_body,
         message=f"Email sent to {normalized_recipient}.",
+        message_id=msg_id,
+        cc=cc_list,
+        bcc=bcc_list,
+        attachment_filename=attachment_filename,
     )
