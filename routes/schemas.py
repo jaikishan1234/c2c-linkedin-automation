@@ -67,6 +67,7 @@ class PipelineRunRequest(BaseModel):
     """Optional configuration overrides for executing the lead pipeline."""
 
     source: Literal["sample", "browser", "linkedin"] = "sample"
+    candidate_id: int | None = None
     include_keywords: list[str] | None = None
     exclude_keywords: list[str] | None = None
     match_all_keywords: bool = False
@@ -126,3 +127,78 @@ class EmailSendResponse(BaseModel):
     recipient: str
     subject: str
     message: str
+
+
+class CandidateCreateRequest(BaseModel):
+    """Payload for registering a new client candidate profile."""
+
+    slug: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=255)
+    email: EmailStr
+    phone: str | None = None
+    linkedin: str | None = None
+    location: str | None = None
+    relocation: str | None = None
+    work_auth: str | None = None
+    availability: str | None = None
+    experience: str | None = None
+    primary_role: str = Field(min_length=1, max_length=255)
+    search_roles: list[str] = Field(default_factory=list)
+    exclusion_keywords: list[str] = Field(default_factory=list)
+    resume_candidates: list[str] = Field(default_factory=list)
+    customizer_key: str | None = None
+    is_active: bool = True
+
+
+class CandidateUpdateRequest(BaseModel):
+    """Payload for updating an existing client candidate profile."""
+
+    slug: str | None = Field(default=None, min_length=1, max_length=100)
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    email: EmailStr | None = None
+    phone: str | None = None
+    linkedin: str | None = None
+    location: str | None = None
+    relocation: str | None = None
+    work_auth: str | None = None
+    availability: str | None = None
+    experience: str | None = None
+    primary_role: str | None = Field(default=None, min_length=1, max_length=255)
+    search_roles: list[str] | None = None
+    exclusion_keywords: list[str] | None = None
+    resume_candidates: list[str] | None = None
+    customizer_key: str | None = None
+    is_active: bool | None = None
+
+
+class CandidateResponse(BaseModel):
+    """Serialized candidate profile returned by API endpoints."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    slug: str
+    name: str
+    email: str
+    phone: str | None = None
+    linkedin: str | None = None
+    location: str | None = None
+    relocation: str | None = None
+    work_auth: str | None = None
+    availability: str | None = None
+    experience: str | None = None
+    primary_role: str
+    search_roles: list[str] = Field(default_factory=list)
+    exclusion_keywords: list[str] = Field(default_factory=list)
+    resume_candidates: list[str] = Field(default_factory=list)
+    customizer_key: str | None = None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class CandidateListResponse(BaseModel):
+    """Response wrapper for querying stored candidates."""
+
+    total: int
+    items: list[CandidateResponse]

@@ -284,3 +284,163 @@ def render_email_outreach(leads: list[dict[str, Any]], client: BackendClient) ->
             st.success(result.get("message", "Email processed."))
         except BackendClientError as exc:
             st.error(f"Email send failed: {exc}")
+
+
+def _split_csv(raw: str) -> list[str]:
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def render_candidate_management(client: BackendClient) -> None:
+    """Render candidate profile listing, creation, editing, and deletion controls."""
+    st.subheader("Candidate Profiles")
+
+    try:
+        candidates = client.fetch_candidates()
+    except BackendClientError as exc:
+        st.error(f"Could not load candidate profiles: {exc}")
+        return
+
+    if candidates:
+        rows = [
+            {
+                "ID": c.get("id"),
+                "Slug": _display_value(c.get("slug")),
+                "Name": _display_value(c.get("name")),
+                "Email": _display_value(c.get("email")),
+                "Primary Role": _display_value(c.get("primary_role")),
+                "Search Roles": ", ".join(c.get("search_roles") or []) or "—",
+                "Exclusions": ", ".join(c.get("exclusion_keywords") or []) or "—",
+                "Resumes": ", ".join(c.get("resume_candidates") or []) or "—",
+                "Active": bool(c.get("is_active", True)),
+            }
+            for c in candidates
+        ]
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("No candidate profiles registered yet. Add one below to configure pipeline roles.")
+
+    with st.expander("Add New Candidate", expanded=not bool(candidates)):
+        with st.form("add_candidate_form"):
+            col1, col2 = st.columns(2)
+            with col1:
+                slug = st.text_input("Slug *", placeholder="jane_doe")
+                name = st.text_input("Full Name *", placeholder="Jane Doe")
+                email = st.text_input("Email *", placeholder="janedoe@example.com")
+                phone = st.text_input("Phone", placeholder="555-019-2834")
+                linkedin = st.text_input("LinkedIn URL", placeholder="https://www.linkedin.com/in/janedoe")
+                location = st.text_input("Location", placeholder="Dallas, TX")
+            with col2:
+                primary_role = st.text_input("Primary Role *", placeholder="Java Developer")
+                search_roles_raw = st.text_input(
+                    "Search Roles (comma-separated)",
+                    placeholder="Java Developer, Backend Engineer",
+                )
+                exclusions_raw = st.text_input(
+                    "Exclusion Keywords (comma-separated)",
+                    placeholder="hotlist, fulltime, available consultants",
+                )
+                resumes_raw = st.text_input(
+                    "Resume Paths (.docx/.pdf, comma-separated)",
+                    placeholder="clients/jane_doe_resume.docx",
+                )
+                work_auth = st.text_input("Work Authorization", placeholder="H1B / USC / GC")
+                relocation = st.text_input("Relocation", placeholder="Yes")
+
+            col3, col4, col5 = st.columns(3)
+            with col3:
+                availability = st.text_input("Availability", placeholder="Immediate")
+            with col4:
+                experience = st.text_input("Experience", placeholder="5+ Years")
+            with col5:
+                customizer_key = st.text_input("Customizer Key (optional)", placeholder="default")
+
+            submitted = st.form_submit_button("Create Candidate", type="primary")
+            if submitted:
+                payload = {
+                    "slug": slug.strip(),
+                    "name": name.strip(),
+                    "email": email.strip(),
+                    "phone": phone.strip() or None,
+                    "linkedin": linkedin.strip() or None,
+                    "location": location.strip() or None,
+                    "relocation": relocation.strip() or None,
+                    "work_auth": work_auth.strip() or None,
+                    "availability": availability.strip() or None,
+                    "experience": experience.strip() or None,
+                    "primary_role": primary_role.strip(),
+                    "search_roles": _split_csv(search_roles_raw),
+                    "exclusion_keywords": _split_csv(exclusions_raw),
+                    "resume_candidates": _split_csv(resumes_raw),
+                    "customizer_key": customizer_key.strip() or None,
+                    "is_active": True,
+                }
+                try:
+                    client.create_candidate(payload)
+                    st.success(f"Candidate '{name.strip()}' created.")
+                    st.rerun()
+                except BackendClientError as exc:
+                    st.error(f"Could not create candidate: {exc}")
+
+    if candidates:
+        with st.expander("Manage Existing Candidate", expanded=False):
+            options = {
+                f"#{c['id']} — {c['name']} ({c['primary_role']})": c
+                for c in candidates
+            }
+            selected_label = st.selectbox(
+                "Select candidate to edit or delete",
+                list(options.keys()),
+                key="manage_candidate_select",
+            )
+            selected = options[selected_label]
+
+            with st.form(f"edit_candidate_form_{selected['id']}"):
+                col_a, col_b = st.columns(2)
+                with col_a:
+                    edit_name = st.text_input("Full Name", value=selected.get("name") or "")
+                    edit_email = st.text_input("Email", value=selected.get("email") or "")
+                    edit_primary = st.text_input("Primary Role", value=selected.get("primary_role") or "")
+                    edit_active = st.checkbox("Active", value=bool(selected.get("is_active", True)))
+                with col_b:
+                    edit_roles = st.text_input(
+                        "Search Roles (comma-separated)",
+                        value=", ".join(selected.get("search_roles") or []),
+                    )
+                    edit_exclusions = st.text_input(
+                        "Exclusion Keywords (comma-separated)",
+                        value=", ".join(selected.get("exclusion_keywords") or []),
+                    )
+                    edit_resumes = st.text_input(
+                        "Resume Paths (comma-separated)",
+                        value=", ".join(selected.get("resume_candidates") or []),
+                    )
+                update_btn = st.form_submit_button("Save Changes")
+                if update_btn:
+                    try:
+                        client.update_candidate(
+                            int(selected["id"]),
+                            {
+                                "name": edit_name.strip(),
+                                "email": edit_email.strip(),
+                                "primary_role": edit_primary.strip(),
+                                "search_roles": _split_csv(edit_roles),
+                                "exclusion_keywords": _split_csv(edit_exclusions),
+                                "resume_candidates": _split_csv(edit_resumes),
+                                "is_active": edit_active,
+                            },
+                        )
+                        st.success("Candidate updated.")
+                        st.rerun()
+                    except BackendClientError as exc:
+                        st.error(f"Could not update candidate: {exc}")
+
+            if st.button(
+                f"Delete Candidate #{selected['id']}",
+                key=f"delete_candidate_{selected['id']}",
+            ):
+                try:
+                    client.delete_candidate(int(selected["id"]))
+                    st.success("Candidate deleted.")
+                    st.rerun()
+                except BackendClientError as exc:
+                    st.error(f"Could not delete candidate: {exc}")

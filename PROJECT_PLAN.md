@@ -121,7 +121,7 @@
 
 ## Phase 5: Candidate Management
 
-- **Current Implementation Status:** `MISSING` (only `sender_name` in `EmailSettings` / `app.py`).
+- **Current Implementation Status:** `IMPLEMENTED (TESTS NOT YET RUN)` (`Candidate` ORM model, CRUD + DOCX/PDF resume validation in `database/service.py`, `/api/candidates` endpoints, candidate-configured `/api/pipeline/run`, Streamlit candidate management & selector, `clients/.gitkeep` + `.gitignore` protection, and `tests/test_candidates.py` implemented; manual `pytest` execution pending).
 - **PDF Reference:** Section 3 (`client_config.py`, `clients/`, p. 3), Section 8.1 (Adding a New Client Candidate: `CANDIDATE_ROLES` and `CLIENTS`, pp. 10–11).
 - **Company Requirements vs. Engineering Decisions:**
   - *Company:* Support multiple client candidates with `primary_role`, `search_roles`, `exclusion_keywords`, `name`, `email`, `phone`, `linkedin`, `location`, `relocation`, `work_auth`, `availability`, `experience`, and `resume_candidates` under `clients/`.

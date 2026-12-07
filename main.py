@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from fastapi import FastAPI
 
 from database.connection import init_db
+from routes.candidates import router as candidates_router
 from routes.leads import router as leads_router
 from routes.outreach import router as outreach_router
 from routes.pipeline import router as pipeline_router
@@ -22,6 +23,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.include_router(candidates_router, prefix="/api/candidates", tags=["candidates"])
 app.include_router(leads_router, prefix="/api/leads", tags=["leads"])
 app.include_router(pipeline_router, prefix="/api/pipeline", tags=["pipeline"])
 app.include_router(outreach_router, prefix="/api/outreach", tags=["outreach"])

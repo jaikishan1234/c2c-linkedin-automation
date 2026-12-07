@@ -6,6 +6,7 @@ import streamlit as st
 
 from frontend.api_client import BackendClient, BackendClientError
 from frontend.components import (
+    render_candidate_management,
     render_email_outreach,
     render_filters,
     render_lead_details,
@@ -43,6 +44,43 @@ def main() -> None:
 
         st.divider()
         st.subheader("Run Lead Pipeline")
+
+        candidates: list[dict] = []
+        if is_healthy:
+            try:
+                candidates = client.fetch_candidates(active_only=True)
+            except BackendClientError:
+                candidates = []
+
+        candidate_options: dict[str, dict | None] = {"Manual (No Candidate)": None}
+        for candidate in candidates:
+            label = f"{candidate['name']} ({candidate['primary_role']})"
+            candidate_options[label] = candidate
+
+        selected_candidate_label = st.selectbox(
+            "Active Candidate",
+            options=list(candidate_options.keys()),
+            index=0,
+        )
+        selected_candidate = candidate_options[selected_candidate_label]
+        selected_candidate_id = int(selected_candidate["id"]) if selected_candidate else None
+
+        default_target_roles = (
+            ", ".join(selected_candidate.get("search_roles") or [selected_candidate["primary_role"]])
+            if selected_candidate
+            else "Java Developer"
+        )
+        default_excludes = (
+            ", ".join(selected_candidate.get("exclusion_keywords") or [])
+            if selected_candidate
+            else ""
+        )
+        default_exclude_w2 = (
+            any(kw.strip().lower() == "w2" for kw in (selected_candidate.get("exclusion_keywords") or []))
+            if selected_candidate
+            else False
+        )
+
         source_choice = st.selectbox(
             "Data Source",
             options=["sample", "browser", "linkedin"],
@@ -58,11 +96,11 @@ def main() -> None:
         )
         exclude_raw = st.text_input(
             "Additional Exclude Keywords (comma-separated)",
-            value="",
+            value=default_excludes,
         )
         target_roles_raw = st.text_input(
             "Target Roles (comma-separated)",
-            value="Java Developer",
+            value=default_target_roles,
         )
         strict_c2c = st.checkbox(
             "Strict C2C exclusions (bench/hotlist/full-time)",
@@ -70,7 +108,7 @@ def main() -> None:
         )
         exclude_w2 = st.checkbox(
             "Exclude W2 roles",
-            value=False,
+            value=default_exclude_w2,
         )
         max_age_hours = st.number_input(
             "Max Age (hours)",
@@ -85,6 +123,7 @@ def main() -> None:
             try:
                 result = client.run_pipeline(
                     source=source_choice,
+                    candidate_id=selected_candidate_id,
                     include_keywords=_parse_keywords(include_raw),
                     exclude_keywords=_parse_keywords(exclude_raw),
                     strict_c2c=strict_c2c,
@@ -135,6 +174,8 @@ def main() -> None:
     render_lead_details(leads, client)
     st.divider()
     render_email_outreach(leads, client)
+    st.divider()
+    render_candidate_management(client)
 
 
 if __name__ == "__main__":

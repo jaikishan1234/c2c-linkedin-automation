@@ -127,6 +127,7 @@ class BackendClient:
         self,
         *,
         source: str = "sample",
+        candidate_id: int | None = None,
         include_keywords: list[str] | None = None,
         exclude_keywords: list[str] | None = None,
         match_all_keywords: bool = False,
@@ -139,6 +140,7 @@ class BackendClient:
         """Trigger POST /api/pipeline/run with a PipelineRunRequest payload."""
         payload: dict[str, Any] = {
             "source": source,
+            "candidate_id": candidate_id,
             "include_keywords": include_keywords or None,
             "exclude_keywords": exclude_keywords or None,
             "match_all_keywords": match_all_keywords,
@@ -172,6 +174,37 @@ class BackendClient:
         data = self._request("POST", "/api/outreach/preview", json_body=payload)
         if not isinstance(data, dict):
             raise BackendClientError("Unexpected response format from email preview.")
+        return data
+
+    def fetch_candidates(self, *, active_only: bool = False) -> list[dict[str, Any]]:
+        """Fetch registered candidates from GET /api/candidates."""
+        data = self._request(
+            "GET",
+            "/api/candidates",
+            params={"active_only": active_only} if active_only else None,
+        )
+        items = data.get("items", []) if isinstance(data, dict) else []
+        return list(items)
+
+    def create_candidate(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Create a candidate profile via POST /api/candidates."""
+        data = self._request("POST", "/api/candidates", json_body=payload)
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from candidate creation.")
+        return data
+
+    def update_candidate(self, candidate_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        """Update a candidate profile via PUT /api/candidates/{candidate_id}."""
+        data = self._request("PUT", f"/api/candidates/{candidate_id}", json_body=payload)
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from candidate update.")
+        return data
+
+    def delete_candidate(self, candidate_id: int) -> dict[str, Any]:
+        """Delete a candidate profile via DELETE /api/candidates/{candidate_id}."""
+        data = self._request("DELETE", f"/api/candidates/{candidate_id}")
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from candidate deletion.")
         return data
 
     def send_outreach_email(

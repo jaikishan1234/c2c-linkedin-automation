@@ -46,6 +46,15 @@ class ASGITestClient:
     def post(self, path: str, *, json_body: Any = None) -> ASGIResponse:
         return self.request("POST", path, json_body=json_body)
 
+    def put(self, path: str, *, json_body: Any = None) -> ASGIResponse:
+        return self.request("PUT", path, json_body=json_body)
+
+    def patch(self, path: str, *, json_body: Any = None) -> ASGIResponse:
+        return self.request("PATCH", path, json_body=json_body)
+
+    def delete(self, path: str, *, params: dict[str, Any] | None = None) -> ASGIResponse:
+        return self.request("DELETE", path, params=params)
+
     async def _async_request(
         self,
         method: str,

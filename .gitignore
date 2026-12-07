@@ -24,3 +24,9 @@ data/*.json
 *.log
 .vscode/
 .idea/
+
+docs
+
+# Candidate resumes & PII
+clients/**
+!clients/.gitkeep

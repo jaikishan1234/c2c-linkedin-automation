@@ -3,17 +3,27 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel
 from sqlalchemy import or_, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from database.models import Lead
+from database.models import Candidate, Lead
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CLIENTS_DIR = PROJECT_ROOT / "clients"
+ALLOWED_RESUME_EXTENSIONS = {".docx", ".pdf"}
 
 
 class DatabaseServiceError(Exception):
     """Raised when a database operation fails."""
+
+
+class CandidateValidationError(DatabaseServiceError):
+    """Raised when candidate data or resume paths fail validation."""
 
 
 class LeadInput(BaseModel):
@@ -185,3 +195,227 @@ def get_lead_by_id(db: Session, lead_id: int) -> Lead | None:
         return db.get(Lead, lead_id)
     except SQLAlchemyError as exc:
         raise DatabaseServiceError(f"Failed to fetch lead {lead_id}: {exc}") from exc
+
+
+def _normalize_str_list(values: Sequence[str] | None) -> list[str]:
+    if not values:
+        return []
+    cleaned: list[str] = []
+    for item in values:
+        stripped = item.strip()
+        if stripped and stripped not in cleaned:
+            cleaned.append(stripped)
+    return cleaned
+
+
+def validate_resume_paths(
+    resume_paths: Sequence[str] | None,
+    *,
+    clients_dir: Path | None = None,
+) -> list[str]:
+    """Validate local DOCX/PDF resume references strictly within the permitted clients directory."""
+    if not resume_paths:
+        return []
+
+    allowed_root = (clients_dir or DEFAULT_CLIENTS_DIR).resolve()
+    validated: list[str] = []
+    for raw_path in resume_paths:
+        cleaned = raw_path.strip()
+        if not cleaned:
+            raise CandidateValidationError("Resume path cannot be empty.")
+
+        candidate_path = Path(cleaned)
+        if ".." in candidate_path.parts:
+            raise CandidateValidationError(f"Invalid resume path '{cleaned}': '..' is not allowed.")
+
+        if candidate_path.suffix.lower() not in ALLOWED_RESUME_EXTENSIONS:
+            raise CandidateValidationError(
+                f"Unsupported resume format for '{cleaned}'. Only .docx and .pdf are supported."
+            )
+
+        if candidate_path.is_absolute():
+            resolved = candidate_path.resolve()
+        elif candidate_path.parts and candidate_path.parts[0].lower() == allowed_root.name.lower():
+            resolved = (allowed_root.parent / candidate_path).resolve()
+        else:
+            resolved = (allowed_root / candidate_path).resolve()
+
+        if not resolved.is_relative_to(allowed_root) or resolved == allowed_root:
+            raise CandidateValidationError(
+                f"Resume path '{cleaned}' must reside inside the permitted clients directory."
+            )
+
+        if not resolved.is_file():
+            raise CandidateValidationError(f"Resume file not found: {cleaned}")
+
+        validated.append(cleaned)
+    return validated
+
+
+def create_candidate(
+    db: Session,
+    payload: BaseModel | dict[str, Any],
+    *,
+    clients_dir: Path | None = None,
+) -> Candidate:
+    """Create and persist a new Candidate record."""
+    data = payload.model_dump() if isinstance(payload, BaseModel) else dict(payload)
+    slug = (data.get("slug") or "").strip().lower()
+    if not slug:
+        raise CandidateValidationError("Candidate slug is required.")
+
+    primary_role = (data.get("primary_role") or "").strip()
+    if not primary_role:
+        raise CandidateValidationError("Candidate primary_role is required.")
+
+    search_roles = _normalize_str_list(data.get("search_roles")) or [primary_role]
+    exclusion_keywords = _normalize_str_list(data.get("exclusion_keywords"))
+    resume_candidates = validate_resume_paths(data.get("resume_candidates"), clients_dir=clients_dir)
+
+    existing = get_candidate_by_slug(db, slug)
+    if existing is not None:
+        raise CandidateValidationError(f"Candidate with slug '{slug}' already exists.")
+
+    candidate = Candidate(
+        slug=slug,
+        name=data["name"].strip(),
+        email=str(data["email"]).strip(),
+        phone=_normalize_optional(data.get("phone")),
+        linkedin=_normalize_optional(data.get("linkedin")),
+        location=_normalize_optional(data.get("location")),
+        relocation=_normalize_optional(data.get("relocation")),
+        work_auth=_normalize_optional(data.get("work_auth")),
+        availability=_normalize_optional(data.get("availability")),
+        experience=_normalize_optional(data.get("experience")),
+        primary_role=primary_role,
+        search_roles=search_roles,
+        exclusion_keywords=exclusion_keywords,
+        resume_candidates=resume_candidates,
+        customizer_key=_normalize_optional(data.get("customizer_key")),
+        is_active=bool(data.get("is_active", True)),
+    )
+    try:
+        db.add(candidate)
+        db.commit()
+        db.refresh(candidate)
+        return candidate
+    except IntegrityError as exc:
+        db.rollback()
+        raise CandidateValidationError(f"Candidate with slug '{slug}' already exists.") from exc
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise DatabaseServiceError(f"Failed to create candidate: {exc}") from exc
+
+
+def list_candidates(db: Session, *, active_only: bool = False) -> list[Candidate]:
+    """List candidate profiles ordered by name."""
+    try:
+        stmt = select(Candidate)
+        if active_only:
+            stmt = stmt.where(Candidate.is_active.is_(True))
+        stmt = stmt.order_by(Candidate.name.asc(), Candidate.id.asc())
+        return list(db.scalars(stmt).all())
+    except SQLAlchemyError as exc:
+        raise DatabaseServiceError(f"Failed to list candidates: {exc}") from exc
+
+
+def get_candidate_by_id(db: Session, candidate_id: int) -> Candidate | None:
+    """Retrieve a single candidate by ID, or None if not found."""
+    try:
+        return db.get(Candidate, candidate_id)
+    except SQLAlchemyError as exc:
+        raise DatabaseServiceError(f"Failed to fetch candidate {candidate_id}: {exc}") from exc
+
+
+def get_candidate_by_slug(db: Session, slug: str) -> Candidate | None:
+    """Retrieve a single candidate by normalized slug, or None if not found."""
+    cleaned = slug.strip().lower()
+    if not cleaned:
+        return None
+    try:
+        return db.scalars(select(Candidate).where(Candidate.slug == cleaned)).first()
+    except SQLAlchemyError as exc:
+        raise DatabaseServiceError(f"Failed to fetch candidate '{cleaned}': {exc}") from exc
+
+
+def update_candidate(
+    db: Session,
+    candidate_id: int,
+    payload: BaseModel | dict[str, Any],
+    *,
+    clients_dir: Path | None = None,
+) -> Candidate | None:
+    """Update an existing candidate profile, returning None if not found."""
+    candidate = get_candidate_by_id(db, candidate_id)
+    if candidate is None:
+        return None
+
+    data = payload.model_dump(exclude_unset=True) if isinstance(payload, BaseModel) else dict(payload)
+    if "slug" in data and data["slug"] is not None:
+        new_slug = data["slug"].strip().lower()
+        if not new_slug:
+            raise CandidateValidationError("Candidate slug cannot be empty.")
+        existing = get_candidate_by_slug(db, new_slug)
+        if existing is not None and existing.id != candidate_id:
+            raise CandidateValidationError(f"Candidate with slug '{new_slug}' already exists.")
+        candidate.slug = new_slug
+
+    if "name" in data and data["name"] is not None:
+        candidate.name = data["name"].strip()
+    if "email" in data and data["email"] is not None:
+        candidate.email = str(data["email"]).strip()
+    for optional_field in (
+        "phone",
+        "linkedin",
+        "location",
+        "relocation",
+        "work_auth",
+        "availability",
+        "experience",
+        "customizer_key",
+    ):
+        if optional_field in data:
+            setattr(candidate, optional_field, _normalize_optional(data[optional_field]))
+
+    if "primary_role" in data and data["primary_role"] is not None:
+        primary_role = data["primary_role"].strip()
+        if not primary_role:
+            raise CandidateValidationError("Candidate primary_role cannot be empty.")
+        candidate.primary_role = primary_role
+
+    if "search_roles" in data and data["search_roles"] is not None:
+        candidate.search_roles = _normalize_str_list(data["search_roles"]) or [candidate.primary_role]
+    if "exclusion_keywords" in data and data["exclusion_keywords"] is not None:
+        candidate.exclusion_keywords = _normalize_str_list(data["exclusion_keywords"])
+    if "resume_candidates" in data and data["resume_candidates"] is not None:
+        candidate.resume_candidates = validate_resume_paths(
+            data["resume_candidates"],
+            clients_dir=clients_dir,
+        )
+    if "is_active" in data and data["is_active"] is not None:
+        candidate.is_active = bool(data["is_active"])
+
+    try:
+        db.commit()
+        db.refresh(candidate)
+        return candidate
+    except IntegrityError as exc:
+        db.rollback()
+        raise CandidateValidationError(f"Candidate update failed due to duplicate slug.") from exc
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise DatabaseServiceError(f"Failed to update candidate {candidate_id}: {exc}") from exc
+
+
+def delete_candidate(db: Session, candidate_id: int) -> bool:
+    """Delete a candidate by ID. Returns True if deleted, False if not found."""
+    candidate = get_candidate_by_id(db, candidate_id)
+    if candidate is None:
+        return False
+    try:
+        db.delete(candidate)
+        db.commit()
+        return True
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise DatabaseServiceError(f"Failed to delete candidate {candidate_id}: {exc}") from exc
