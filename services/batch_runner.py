@@ -312,6 +312,7 @@ def _process_candidate(
     *,
     source: str,
     collector: PostCollector | None,
+    collector_factory: Callable[..., PostCollector] | None,
     dry_run: bool,
     simulated: bool,
     per_candidate_limit: int,
@@ -350,8 +351,15 @@ def _process_candidate(
     # 2. Candidate-specific collection/filtering (search roles + exclusions).
     exclude_keywords = list(candidate.exclusion_keywords or [])
     exclude_w2 = any(keyword.strip().lower() == "w2" for keyword in exclude_keywords)
+    active_collector = collector
+    if active_collector is None:
+        factory = collector_factory or get_collector
+        active_collector = factory(
+            source,
+            target_roles=summary.search_roles,
+        )
     leads = run_lead_pipeline(
-        collector=collector,
+        collector=active_collector,
         source=source,
         exclude_keywords=exclude_keywords or None,
         exclude_w2=exclude_w2,
@@ -468,7 +476,7 @@ def run_batch(
     max_age_hours: float | None = 24,
     clients_dir: Path | None = None,
     collector: PostCollector | None = None,
-    collector_factory: Callable[[str], PostCollector] | None = None,
+    collector_factory: Callable[..., PostCollector] | None = None,
     email_settings: EmailSettings | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     now: datetime | None = None,
@@ -493,10 +501,6 @@ def run_batch(
     throttle = _resolve_throttle(throttle_seconds)
     limit_per_candidate = resolve_per_candidate_limit(per_candidate_limit)
     clients_dir_path = clients_dir or DEFAULT_CLIENTS_DIR
-    factory = collector_factory or get_collector
-    active_collector = collector
-    if active_collector is None:
-        active_collector = factory(source)
 
     candidates, invalid = _select_candidates(db, candidate_ids)
     summaries: list[BatchCandidateSummary] = list(invalid)
@@ -508,7 +512,8 @@ def run_batch(
                     db,
                     candidate,
                     source=source,
-                    collector=active_collector,
+                    collector=collector,
+                    collector_factory=collector_factory,
                     dry_run=dry_run,
                     simulated=simulated,
                     per_candidate_limit=limit_per_candidate,

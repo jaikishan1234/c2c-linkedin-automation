@@ -91,7 +91,9 @@ def main() -> None:
             index=0,
             help=(
                 "'sample' loads fictional sample_posts.json; 'browser' reads BROWSER_SOURCE_URL "
-                "(permitted URL or saved HTML); 'linkedin' requires approved API credentials."
+                "(permitted URL or saved HTML) and can use a local browser session file; "
+                "'linkedin' uses the authorized API/provider adapter. Live LinkedIn browser "
+                "login and scraping remain disabled."
             ),
         )
         include_raw = st.text_input(

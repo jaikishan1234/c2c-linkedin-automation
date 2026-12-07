@@ -8,10 +8,11 @@ supplied by the organization.
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from typing import Protocol
 
 from dotenv import load_dotenv
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from automation.collector import CollectorError, PostCollector, RawJobPost
 
@@ -26,6 +27,7 @@ class LinkedInProviderConfig(BaseModel):
     client_id: str = ""
     client_secret: str = ""
     access_token: str = ""
+    target_roles: list[str] = Field(default_factory=list)
 
     @classmethod
     def from_env(cls) -> LinkedInProviderConfig:
@@ -71,8 +73,18 @@ class LinkedInPostCollector(PostCollector):
         config: LinkedInProviderConfig | None = None,
         *,
         provider: LinkedInProviderAdapter | None = None,
+        target_roles: Sequence[str] | None = None,
     ) -> None:
         self.config = config or LinkedInProviderConfig.from_env()
+        if target_roles is not None:
+            cleaned_roles = [
+                role.strip()
+                for role in target_roles
+                if isinstance(role, str) and role.strip()
+            ]
+            self.config = self.config.model_copy(
+                update={"target_roles": cleaned_roles}
+            )
         self.provider = provider
 
     def collect(self) -> list[RawJobPost]:

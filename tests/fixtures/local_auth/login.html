@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Local Test Login</title>
+</head>
+<body>
+  <main>
+    <h1>Local test sign in</h1>
+    <p>This fictional page exists only for offline integration tests.</p>
+    <form id="local-login-form">
+      <label for="username">Username</label>
+      <input id="username" name="username" autocomplete="username">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password">
+      <button type="submit">Sign in</button>
+    </form>
+  </main>
+  <script>
+    document.getElementById("local-login-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      document.cookie = "local_auth=test-session; path=/; SameSite=Lax";
+      window.location.href = "/feed";
+    });
+  </script>
+</body>
+</html>

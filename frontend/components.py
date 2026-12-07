@@ -750,6 +750,18 @@ def render_batch_processing(
         key="batch_candidates",
     )
 
+    batch_source = st.selectbox(
+        "Batch data source",
+        options=["sample", "browser", "linkedin"],
+        index=0,
+        key="batch_source",
+        help=(
+            "'sample' loads fictional sample_posts.json (default); 'browser' reads "
+            "BROWSER_SOURCE_URL and may use a local browser session; 'linkedin' uses "
+            "the authorized API/provider adapter, not live browser collection."
+        ),
+    )
+
     col_a, col_b, col_c = st.columns(3)
     with col_a:
         dry_run = st.checkbox(
@@ -803,7 +815,7 @@ def render_batch_processing(
             result = client.run_batch(
                 {
                     "candidate_ids": [labels[label] for label in selected_labels],
-                    "source": "sample",
+                    "source": batch_source,
                     "dry_run": dry_run,
                     "confirmed": confirmed,
                     "daily_limit": int(daily_limit),

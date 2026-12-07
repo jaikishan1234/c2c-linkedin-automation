@@ -63,6 +63,8 @@ c2c-linkedin-automation/
 │   ├── __init__.py
 │   ├── collector.py           # PostCollector interface & JSON sample loader
 │   ├── browser_collector.py   # Playwright collector for explicitly permitted URLs (blocks LinkedIn)
+│   ├── browser_session.py     # Secure Playwright storage-state save/load/validate helpers
+│   ├── html_post_parser.py    # BeautifulSoup HTML -> RawJobPost parser
 │   └── linkedin_collector.py  # Credential-gated LinkedIn API/provider adapter stub (no scraping)
 ├── data/
 │   ├── .gitkeep
@@ -116,10 +118,15 @@ c2c-linkedin-automation/
     ├── test_candidates.py
     ├── test_resume_customizer.py
     ├── test_browser_collector.py
+    ├── test_browser_session.py
+    ├── test_html_post_parser.py
+    ├── test_browser_collection_integration.py
+    ├── test_role_propagation.py
     ├── test_linkedin_collector.py
     ├── test_pipeline.py
     ├── test_analytics.py
     ├── test_batch.py
+    ├── fixtures/local_auth/     # Fictional localhost login/feed/jobs pages
     └── test_integration.py
 ```
 
@@ -249,7 +256,8 @@ Start the FastAPI backend and Streamlit dashboard in two separate PowerShell ter
 | Batch processing | Implemented, dry-run/simulated tested | Real batch dispatch is intentionally blocked; optional AI resume customization is off by default. |
 | Real-send throttle and CC/BCC | Implemented, mock-tested | 3-second process-wide gate, configurable candidate/team-lead CC, unchanged admin BCC. |
 | Follow-up AI value proposition and resume attachment | Implemented, mock-tested | Provider responses and resumes are mocked; no live LLM call was made. |
-| Live LinkedIn collection | **Blocked** | Needs an approved provider/API and credentials from the company. |
+| Local browser session management and HTML parsing | Implemented, localhost-tested | Atomic storage-state save/validate/expiry helpers and a site-agnostic BeautifulSoup parser. Fictional localhost fixtures only; no real login or scraping. |
+| Live LinkedIn collection | **Blocked** | Needs an approved provider/API and credentials from the company. Playwright LinkedIn login/scraping remains intentionally unimplemented. |
 
 **Status legend:** *Implemented* = code exists and its route/service contract is exercised by the suite. *Mock-tested* = verified against fake SMTP/IMAP/LLM/Word boundaries, never live services. *Live-tested* = nothing in this repository has been verified against real Gmail, a real LLM provider, or Microsoft Word. *Blocked* = requires company authorization or credentials not available here.
 
@@ -267,6 +275,12 @@ Run a specific test file (e.g., end-to-end integration tests):
 .\venv\Scripts\python.exe -m pytest tests\test_integration.py -v
 ```
 
+Run the local Phase 2 building-block tests (no external network access):
+
+```powershell
+.\venv\Scripts\python.exe -m pytest tests\test_browser_session.py tests\test_html_post_parser.py tests\test_browser_collection_integration.py tests\test_role_propagation.py -v
+```
+
 ## How Mock Email Sending Works
 
 - `EMAIL_MOCK_MODE=true` and `SMTP_ENABLED=false` are enabled by default in `EmailSettings`.
@@ -275,18 +289,36 @@ Run a specific test file (e.g., end-to-end integration tests):
 
 ## LinkedIn Integration Status
 
-`automation/linkedin_collector.py` provides `LinkedInPostCollector` (implementing `PostCollector`) and `LinkedInProviderAdapter` as an authorization-ready adapter. **No live LinkedIn scraping, browser login automation, or unapproved API endpoints are implemented.**
+`automation/linkedin_collector.py` provides `LinkedInPostCollector` (implementing `PostCollector`) and `LinkedInProviderAdapter` as an authorization-ready adapter. **No live LinkedIn scraping, browser login automation, CAPTCHA/2FA bypass, or unapproved API endpoints are implemented.** Live browser collection stays disabled until the company establishes platform permission.
+
+The locally testable Phase 2 building blocks are implemented without contacting LinkedIn:
+
+- `automation/browser_session.py` securely saves, loads, validates, and reports on Playwright storage-state files. Saves are atomic, required authentication cookies are configurable, expired sessions are rejected with actionable errors, and status objects never include cookie values.
+- `automation/browser_collector.py` can optionally use a saved session file for explicitly permitted HTTP(S) sources. It still rejects `linkedin.com`.
+- `automation/html_post_parser.py` parses saved or fetched HTML fixtures with BeautifulSoup into the existing `RawJobPost` model using configurable CSS selectors.
+- Candidate-specific `target_roles` now flow from the pipeline/batch into the collector factory and the retained provider adapter. Sample remains the default batch source.
 
 To enable live LinkedIn collection later without changing filtering, extraction, database, or dashboard code, the internship company will need to provide:
 
-1. **Approved Provider / Integration Method:** Name of the authorized LinkedIn API or approved data provider (`LINKEDIN_PROVIDER`).
-2. **Base Endpoint & Documentation:** Approved API base URL (`LINKEDIN_API_BASE_URL`), endpoint paths, and response schema.
-3. **Credentials & Scopes:** Either an OAuth access token (`LINKEDIN_ACCESS_TOKEN`) or client credentials (`LINKEDIN_CLIENT_ID` and `LINKEDIN_CLIENT_SECRET`) with approved read permissions.
-4. **Provider Adapter Implementation:** A concrete `LinkedInProviderAdapter` matching the company's approved API contract.
+1. **Platform permission and written authorization** for the chosen collection method.
+2. **Approved Provider / Integration Method:** Name of the authorized LinkedIn API or approved data provider (`LINKEDIN_PROVIDER`).
+3. **Base Endpoint & Documentation:** Approved API base URL (`LINKEDIN_API_BASE_URL`), endpoint paths, and response schema.
+4. **Credentials & Scopes:** Either an OAuth access token (`LINKEDIN_ACCESS_TOKEN`) or client credentials (`LINKEDIN_CLIENT_ID` and `LINKEDIN_CLIENT_SECRET`) with approved read permissions.
+5. **Provider Adapter Implementation:** A concrete `LinkedInProviderAdapter` matching the company's approved API contract.
+
+### Local Browser Session and HTML Parsing
+
+- Configure `BROWSER_SESSION_FILE` to a Playwright storage-state file created through an authorized local workflow. The file contains authentication cookies and must never be committed or shared; `.gitignore` excludes `session.json`, temporary session files, `*.session.json`, and `sessions/`.
+- `BROWSER_REQUIRED_SESSION_COOKIES` is a comma-separated list of cookie names that must be present and unexpired before collection starts. This is site-specific configuration and should only be set when permitted.
+- `BrowserPostCollector` loads and validates the session before launching Chromium; a missing, malformed, or expired session raises an actionable `BrowserSessionError` before any navigation.
+- `parse_html_posts()` / `parse_html_file()` provide offline BeautifulSoup parsing into `RawJobPost`; they make no network requests and never invent missing fields.
+- The local integration tests serve fictional login, feed, and jobs pages from `127.0.0.1` and verify session capture, cookie-protected collection, expiry rejection, and downstream filtering/extraction.
 
 ## Current Limitations
 
-- **Fictional Sample Data Only:** Data collection currently reads from [`data/sample_posts.json`](data/sample_posts.json); no live LinkedIn login or scraping is implemented.
+- **Fictional Sample Data Only:** The default pipeline reads from [`data/sample_posts.json`](data/sample_posts.json); no live LinkedIn login or scraping is implemented.
+- **Local Browser Session Primitives Only:** `automation/browser_session.py` and `automation/html_post_parser.py` are site-agnostic and verified against fictional localhost fixtures. They do not authenticate to, scrape, or bypass access controls on any real platform.
+- **No Live LinkedIn Browser Flow:** The PDF's `linkedin_login.py` / `linkedin_scraper.py` Playwright flow remains intentionally unimplemented pending established platform permission. The authorization-gated provider adapter is still the live LinkedIn integration path.
 - **Rule-Based Extraction & Filtering:** Category classification and US location matching use keyword and regex rules, which may classify ambiguous text conservatively as `"Other"` or non-US.
 - **Single-Email Outreach Only:** Bulk email sending is intentionally not implemented; each email requires individual review and confirmation.
 - **Outreach History Is Persisted, Not Searchable Historically:** every send attempt (including simulated ones) is written to the `outreach_history` table and queryable via `GET /api/outreach/history`; there is no separate external audit log or long-term archival store.
@@ -305,11 +337,11 @@ To enable live LinkedIn collection later without changing filtering, extraction,
 
 ## Declared Dependencies and Current Usage
 
-`requirements.txt` declares two libraries for specification alignment. Neither changes runtime behaviour, and neither is imported by application code today; they are declared so the project's dependency list matches the company document and so the intended future use is explicit.
+`requirements.txt` declares two libraries for specification alignment. `beautifulsoup4` now backs the offline HTML parser; `rich` remains declared but unused because operator output is delivered through FastAPI/Streamlit.
 
 | Package | Intended purpose (PDF) | Current usage in this repository |
 | :--- | :--- | :--- |
-| `beautifulsoup4>=4.12.0` | Section 6.1 lists it for parsing scraped post HTML, e.g. `mailto:` anchors. | The collectors hand plain post text to `services/extraction.py`, which finds `mailto:` addresses with regular expressions (`extract_email`). `bs4` is installed and available for a future HTML-based collector, but nothing imports it. |
+| `beautifulsoup4>=4.12.0` | Section 6.1 lists it for parsing scraped post HTML, e.g. `mailto:` anchors. | Used by `automation/html_post_parser.py` to parse saved/fetched HTML into `RawJobPost` with configurable CSS selectors. It makes no network requests and is exercised by local fixtures. |
 | `rich>=13.0.0` | Listed for operator-facing console tables and progress in the PDF's CLI flow. | Output is delivered through FastAPI responses and the Streamlit dashboard, so no module imports `rich`. |
 | `pywin32>=306` (Windows only) | Provides the `win32com` client that `docx2pdf` drives Microsoft Word with. | Used indirectly whenever `docx2pdf` converts a customized DOCX to PDF on Windows; the marker keeps the package out of non-Windows installs. |
 
@@ -320,7 +352,7 @@ Playwright's Chromium browser is a **post-install step**, not a pip package: run
 The company document (`docs/C2C_project_documentation.pdf`) remains the source of truth for behaviour. The following deviations are deliberate, documented, and preserved:
 
 - **Interface:** FastAPI + Streamlit + SQLite/SQLAlchemy instead of the PDF's interactive terminal menu and flat CSV stores. The CSV schemas the PDF specifies are produced by the export endpoints (`recruiters.csv`, `email_sent_history.csv`) while the database is the system of record.
-- **LinkedIn collection:** the PDF's Playwright `session.json` scraping is **not** implemented. `automation/browser_collector.py` refuses `linkedin.com`, and `automation/linkedin_collector.py` is an authorization-gated provider adapter. Automating LinkedIn under an operator account needs explicit company authorization and carries LinkedIn ToS risk.
+- **LinkedIn collection:** the PDF's Playwright `session.json` scraping is **not** implemented. `automation/browser_collector.py` refuses `linkedin.com`, and `automation/linkedin_collector.py` is an authorization-gated provider adapter. The secure session and BeautifulSoup parsing primitives are implemented generically and tested only against fictional localhost fixtures. Automating LinkedIn under an operator account needs explicit company authorization and carries LinkedIn ToS risk.
 - **Word process cleanup:** the PDF suggests `taskkill /f /im winword.exe`; this implementation releases Word through COM (`Quit()`) under `services/lock_util.py` and never terminates unrelated host processes.
 - **Follow-up eligibility:** "sent exactly X days ago" is implemented as "at least X days elapsed" so a missed scheduler window does not silently drop a follow-up.
 - **Batch dispatch:** a batch prepares drafts (and can optionally customize resumes) but never dispatches real email; each real message is reviewed and approved individually. Simulated batch deliveries record `mock_sent` and never consume the real daily budget.

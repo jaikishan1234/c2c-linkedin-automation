@@ -26,7 +26,10 @@ def run_lead_pipeline(
     reference_time: datetime | None = None,
 ) -> list[ExtractedLead]:
     """Collect, filter, and extract job leads without UI or web framework coupling."""
-    active_collector = collector or get_collector(source)
+    active_collector = collector or get_collector(
+        source,
+        target_roles=target_roles,
+    )
     raw_posts = active_collector.collect()
     filtered_posts = filter_posts(
         raw_posts,

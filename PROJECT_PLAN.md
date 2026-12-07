@@ -44,27 +44,28 @@
 
 ## Phase 2: LinkedIn Ingestion and Authentication
 
-- **Current Implementation Status:** `MISSING` for documented Playwright LinkedIn flow (`automation/browser_collector.py` explicitly blocks `linkedin.com`; `automation/linkedin_collector.py` is an unimplemented API/provider stub).
-- **PDF Reference:** Section 3 (`linkedin_login.py`, `linkedin_scraper.py`, `session.json`, p. 3), Section 5.1 (The LinkedIn Scraper Engine, p. 5), Section 6.2 (`LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD`, p. 9), Section 7.1 (First-Time Authentication Setup, p. 9).
+- **Current Implementation Status:** `PARTIALLY IMPLEMENTED — LOCALLY VERIFIED; LIVE LINKEDIN FLOW BLOCKED`. Implemented locally: site-agnostic secure Playwright storage-state management (`automation/browser_session.py`), optional session loading in `automation/browser_collector.py`, BeautifulSoup HTML-to-`RawJobPost` parsing (`automation/html_post_parser.py`), candidate-specific `target_roles` propagation through `get_collector()`/`run_lead_pipeline()`/`run_batch()`, Streamlit batch source selection with `sample` as the default, and fictional localhost authentication/collection integration tests. **Not implemented:** LinkedIn-specific headful login automation, live LinkedIn scraping, the Three-Dots Clipboard Interceptor, and any CAPTCHA/2FA/access-control handling. `automation/browser_collector.py` still blocks `linkedin.com`; `automation/linkedin_collector.py` remains the authorization-gated provider adapter.
+- **PDF Reference:** Section 3 (`linkedin_login.py`, `linkedin_scraper.py`, `session.json`, p. 3), Section 5.1 (The LinkedIn Scraper Engine, p. 5), Section 6.1 (Playwright/BeautifulSoup dependencies, p. 8), Section 6.2 (`LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD`, p. 9), Section 7.1 (First-Time Authentication Setup, p. 9), Section 7.2 (batch session initialization, pp. 9–10), Section 8.1 (candidate roles/exclusions, pp. 10–11).
 - **Company Requirements vs. Engineering Decisions:**
   - *Company:* Use Playwright Chromium with a headful first-time login (`linkedin_login.py`) where the operator completes credentials/CAPTCHAs/2FA and saves cookies/local storage to `session.json` upon reaching the LinkedIn home feed; run subsequent searches headlessly using `session.json`, scrolling 6 times, clicking `"See more"`, and using the Three-Dots Clipboard Interceptor (`button[aria-label*='control menu for post']` -> `"Copy link"` -> `navigator.clipboard.readText()`) to capture clean post URLs. Official LinkedIn API integration is **not** required by the PDF.
-  - *Engineering Decision:* Keep `BrowserPostCollector` isolated for generic permitted URLs; implement the PDF's Playwright LinkedIn flow in dedicated modules behind explicit authorization/configuration checks; keep `LinkedInPostCollector` optional if a third-party/API feed is ever supplied.
-- **Objectives:** Implement the PDF's Playwright Chromium LinkedIn authentication (`session.json`) and scraping engine (`RawJobPost` output) while respecting access/authorization boundaries.
-- **Files to Create or Modify:**
-  - Create `automation/linkedin_login.py` (headful session setup saving `session.json`).
-  - Create `automation/linkedin_scraper.py` (headless Playwright search, scroll, `"See more"`, clipboard URL interceptor, `mailto:`/text extraction).
-  - Modify `automation/collector.py` (wire `source="linkedin"` to the Playwright collector when authorized/configured).
-  - Update `.gitignore` (ensure `session.json` is ignored) and `.env.example` (document `LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD` without real secrets).
-- **Dependencies:** `playwright>=1.40.0` (installed), Chromium binaries (`playwright install`).
-- **Implementation Tasks:**
-  1. Implement headful login helper that opens LinkedIn, allows manual credential/2FA/CAPTCHA completion, detects the home feed global nav, and persists `session.json`.
-  2. Implement headless Playwright scraper using `session.json` to query `"<Role> + C2C -hotlist -fulltime -\"available consultants\" -Bench"` with `geoUrn=103644278`, past 24h, sorted by date.
-  3. Implement 6-scroll pagination, `"See more"` expansion, and Three-Dots Clipboard Interceptor with query-parameter stripping.
-  4. Map scraped cards to `RawJobPost` for downstream filtering/extraction.
-- **Acceptance Criteria:**
-  - `session.json` is created via headful login and reused headlessly without storing plaintext passwords in code or logs.
-  - Scraped posts normalize into `RawJobPost` and flow into the existing pipeline.
-- **Testing Requirements:** Unit tests with mocked Playwright `Page`/`BrowserContext` verifying query construction, clipboard URL cleaning, and missing/expired `session.json` error handling.
+  - *Engineering Decision:* Do not implement LinkedIn-specific automated login or scraping until the company establishes platform permission. Implement the reusable, locally testable prerequisites instead: secure session storage/validation/expiry handling, BeautifulSoup parsing, role propagation, and localhost fixture coverage. Keep `BrowserPostCollector` isolated for generic permitted URLs and keep `LinkedInPostCollector` as the authorization-gated provider adapter.
+- **Objectives:** Provide secure, reusable browser-session and HTML-parsing primitives that integrate with the existing pipeline without contacting LinkedIn, and preserve the authorization gate for future live collection.
+- **Files Created or Modified:**
+  - Create `automation/browser_session.py` (atomic storage-state save, validation, expiry detection, non-sensitive status, actionable errors).
+  - Create `automation/html_post_parser.py` (BeautifulSoup parsing of HTML into `RawJobPost` with configurable selectors).
+  - Modify `automation/browser_collector.py` (optional `BROWSER_SESSION_FILE` / `BROWSER_REQUIRED_SESSION_COOKIES` support; LinkedIn remains blocked).
+  - Modify `automation/collector.py`, `services/pipeline.py`, `services/batch_runner.py`, and `automation/linkedin_collector.py` for `target_roles` propagation while retaining the provider adapter.
+  - Modify `frontend/components.py` and `app.py` for batch/source messaging.
+  - Update `.gitignore` (session files) and `.env.example` (generic browser-session settings; no LinkedIn secrets added).
+  - Create `tests/test_browser_session.py`, `tests/test_html_post_parser.py`, `tests/test_browser_collection_integration.py`, `tests/test_role_propagation.py`, and `tests/fixtures/local_auth/`.
+- **Dependencies:** `playwright>=1.40.0` and `beautifulsoup4>=4.12.0` (installed); Chromium already installed at `D:\Playwright-Browsers`.
+- **Remaining Implementation Tasks (blocked on platform permission):**
+  1. Implement an authorized headful session setup that lets the operator complete credentials/2FA/CAPTCHA manually and saves `session.json`; no automated challenge handling.
+  2. Implement a headless LinkedIn scraper using `session.json` to query `"<Role> + C2C -hotlist -fulltime -\"available consultants\" -Bench"` with `geoUrn=103644278`, past 24h, sorted by date.
+  3. Implement 6-scroll pagination, `"See more"` expansion, and the Three-Dots Clipboard Interceptor with query-parameter stripping.
+  4. Map scraped cards to `RawJobPost` and validate live selectors/rate limits against an authorized account.
+- **Acceptance Criteria (local portion):** Session files are saved atomically, validated before use, expired sessions fail with actionable errors, cookie values never appear in status/logs, BeautifulSoup fixtures produce valid `RawJobPost` records, and candidate roles reach the collector factory. Live LinkedIn acceptance remains blocked.
+- **Testing Requirements:** Local tests use fictional login/feed/jobs fixtures served only on `127.0.0.1`; they verify session capture, cookie-protected collection, expiry rejection, HTML parsing, downstream filtering/extraction, and role propagation. No LinkedIn or other external network calls are made.
 - **Unresolved Access & Authorization Prerequisites (Blockers):**
   - Explicit company authorization to automate LinkedIn via Playwright under the operator's account (LinkedIn ToS/anti-automation risk).
   - Valid LinkedIn account credentials (`LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD`) and manual operator completion of initial 2FA/CAPTCHA for `session.json`.

@@ -12,6 +12,12 @@ venv/
 # Environment variables
 .env
 
+# Browser authentication session state (contains cookies; never commit)
+session.json
+session.json.*
+*.session.json
+sessions/
+
 # Local database & runtime data
 data/*.db
 data/*.sqlite

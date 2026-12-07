@@ -17,6 +17,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 from pydantic import BaseModel, Field
 
+from automation.browser_session import load_session_state
 from automation.collector import CollectorError, PostCollector, RawJobPost
 
 load_dotenv()
@@ -45,6 +46,8 @@ class BrowserCollectorConfig(BaseModel):
     timeout_ms: int = Field(default=15000, ge=500)
     source_name: str = "browser"
     selectors: BrowserSelectors = Field(default_factory=BrowserSelectors)
+    session_file: Path | None = None
+    required_session_cookies: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls, source_url: str | None = None) -> BrowserCollectorConfig:
@@ -56,6 +59,14 @@ class BrowserCollectorConfig(BaseModel):
             timeout_ms = int(timeout_raw) if timeout_raw else 15000
         except ValueError:
             timeout_ms = 15000
+
+        session_raw = os.getenv("BROWSER_SESSION_FILE", "").strip()
+        session_file = Path(session_raw).expanduser() if session_raw else None
+        required_cookies = tuple(
+            part.strip()
+            for part in os.getenv("BROWSER_REQUIRED_SESSION_COOKIES", "").split(",")
+            if part.strip()
+        )
 
         selectors = BrowserSelectors(
             item_selector=os.getenv("BROWSER_ITEM_SELECTOR", ".job-post").strip() or ".job-post",
@@ -73,6 +84,8 @@ class BrowserCollectorConfig(BaseModel):
             headless=headless_raw not in {"false", "0", "no"},
             timeout_ms=timeout_ms,
             selectors=selectors,
+            session_file=session_file,
+            required_session_cookies=required_cookies,
         )
 
 
@@ -134,12 +147,23 @@ class BrowserPostCollector(PostCollector):
         selectors = self.config.selectors
         posts: list[RawJobPost] = []
 
+        session_state = None
+        if self.config.session_file is not None:
+            session_state = load_session_state(
+                self.config.session_file,
+                required_cookie_names=self.config.required_session_cookies,
+            )
+
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=self.config.headless)
             context = None
             page = None
             try:
-                context = browser.new_context()
+                context = (
+                    browser.new_context(storage_state=session_state)
+                    if session_state is not None
+                    else browser.new_context()
+                )
                 page = context.new_page()
                 page.set_default_timeout(self.config.timeout_ms)
                 page.goto(target_url, wait_until="domcontentloaded", timeout=self.config.timeout_ms)

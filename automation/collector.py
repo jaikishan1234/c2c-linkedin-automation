@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -101,8 +102,17 @@ def load_sample_posts(
     return SamplePostCollector(source_path=path, skip_invalid=skip_invalid).collect()
 
 
-def get_collector(source: str = "sample") -> PostCollector:
-    """Return a configured PostCollector; defaults to SamplePostCollector."""
+def get_collector(
+    source: str = "sample",
+    *,
+    target_roles: Sequence[str] | None = None,
+) -> PostCollector:
+    """Return a configured PostCollector; defaults to SamplePostCollector.
+
+    ``target_roles`` is passed to collectors that support role-specific
+    collection. The sample and browser collectors ignore it; the retained
+    LinkedIn provider adapter exposes it to an approved provider.
+    """
     normalized = source.strip().lower()
     if normalized == "browser":
         from automation.browser_collector import BrowserCollectorConfig, BrowserPostCollector
@@ -111,7 +121,7 @@ def get_collector(source: str = "sample") -> PostCollector:
     if normalized == "linkedin":
         from automation.linkedin_collector import LinkedInPostCollector
 
-        return LinkedInPostCollector()
+        return LinkedInPostCollector(target_roles=target_roles)
     if normalized in {"sample", ""}:
         return SamplePostCollector()
     raise CollectorError(f"Unsupported collector source: '{source}'")
