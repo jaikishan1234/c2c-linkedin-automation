@@ -15,15 +15,18 @@ from database.models import OutreachHistory
 from database.service import create_candidate, record_outreach
 from main import app
 from services import followup_service
+from services.delivery_limits import DeliveryLimitExceededError, daily_delivery_usage
 from services.email_service import EmailSendError, EmailSendResult, EmailSettings
 from services.followup_service import (
     FollowUpConfirmationError,
+    FollowUpError,
     FollowUpNotEligibleError,
     FollowUpSendError,
     build_followup_preview,
     find_eligible_followups,
     send_followup,
 )
+from services.llm_client import LLMConfigurationError, LLMResult, LLMSettings
 from services.imap_reply_detector import (
     ImapConfigurationError,
     ImapConnectionError,
@@ -649,7 +652,9 @@ def test_imap_settings_from_env_and_bounded_lookback(
     assert ImapSettings.from_env().lookback_days == 365
 
 
-def test_sync_replies_bounds_search_window(temp_db_session: Session) -> None:
+def test_sync_replies_anchors_search_window_on_oldest_pending_send(
+    temp_db_session: Session,
+) -> None:
     candidate = _make_candidate(temp_db_session, "window_cand")
     _make_outreach(
         temp_db_session,
@@ -668,8 +673,58 @@ def test_sync_replies_bounds_search_window(temp_db_session: Session) -> None:
         imap_factory=_fake_imap_factory([], recorded=journal),
     )
 
+    # The window starts at the oldest unreplied send (100 days ago), not at the
+    # configured 30-day fallback, so an older campaign's reply is still detected.
+    assert result.window_source == "oldest_pending"
+    assert result.window_clamped is False
+    assert result.searched_since == "29-Aug-2026"
+    assert journal["search"] == ("SINCE", "29-Aug-2026")
+
+
+def test_sync_replies_uses_lookback_fallback_when_nothing_is_pending(
+    temp_db_session: Session,
+) -> None:
+    journal: dict = {}
+
+    result = sync_replies(
+        temp_db_session,
+        settings=_imap_settings(),
+        lookback_days=30,
+        now=NOW,
+        imap_factory=_fake_imap_factory([], recorded=journal),
+    )
+
+    assert result.window_source == "lookback_fallback"
+    assert result.window_clamped is False
     assert result.searched_since == "07-Nov-2026"
     assert journal["search"] == ("SINCE", "07-Nov-2026")
+
+
+def test_sync_replies_clamps_an_ancient_pending_send_to_the_safeguard(
+    temp_db_session: Session,
+) -> None:
+    candidate = _make_candidate(temp_db_session, "ancient_cand")
+    _make_outreach(
+        temp_db_session,
+        candidate,
+        email="ancient@agency.example",
+        message_id="<ancient-thread@agency.example>",
+        days_ago=400,
+    )
+    journal: dict = {}
+
+    result = sync_replies(
+        temp_db_session,
+        settings=_imap_settings(),
+        lookback_days=30,
+        now=NOW,
+        imap_factory=_fake_imap_factory([], recorded=journal),
+    )
+
+    assert result.window_source == "oldest_pending"
+    assert result.window_clamped is True
+    assert result.searched_since == "07-Dec-2025"
+    assert any("clamped" in error for error in result.errors)
 
 
 def test_follow_up_api_endpoints(
@@ -1237,3 +1292,299 @@ def test_outreach_followup_columns_migration_preserves_records(tmp_path) -> None
     assert row_count == 1
     assert status_value is None
     engine.dispose()
+
+
+def test_follow_up_prefers_openrouter_for_an_ai_value_proposition(
+    temp_db_session: Session,
+) -> None:
+    candidate = _make_candidate(temp_db_session, "ai_cand")
+    record = _make_outreach(
+        temp_db_session,
+        candidate,
+        email="ai@agency.example",
+        message_id="<ai-thread@agency.example>",
+        days_ago=10,
+    )
+    captured: dict[str, object] = {}
+
+    def fake_generate(prompt: str, *, settings: LLMSettings) -> LLMResult:
+        captured["prompt"] = prompt
+        captured["order"] = list(settings.provider_order)
+        return LLMResult(
+            provider="openrouter",
+            model="test-model",
+            payload={
+                "value_proposition": (
+                    "My 7 years of Java delivery experience line up with this C2C role."
+                )
+            },
+            raw_text="{}",
+        )
+
+    preview = build_followup_preview(
+        temp_db_session,
+        record,
+        delay_days=7,
+        now=NOW,
+        llm_generate=fake_generate,
+        llm_settings=LLMSettings(
+            openrouter_api_key="test-key",
+            openrouter_model="test-model",
+            gemini_api_key="test-gemini",
+            gemini_model="test-gemini-model",
+        ),
+    )
+
+    assert preview.value_prop_source == "ai"
+    assert "7 years of Java" in preview.value_prop
+    assert "7 years of Java" in preview.body
+    assert captured["order"][0] == "openrouter"  # type: ignore[index]
+    prompt = str(captured["prompt"])
+    assert "Never invent employers" in prompt
+    assert "Years" not in prompt or "Experience: 7 years" in prompt
+
+
+def test_follow_up_value_proposition_falls_back_to_facts(
+    temp_db_session: Session,
+) -> None:
+    candidate = _make_candidate(temp_db_session, "fallback_cand")
+    record = _make_outreach(
+        temp_db_session,
+        candidate,
+        email="fallback@agency.example",
+        message_id="<fallback-thread@agency.example>",
+        days_ago=10,
+    )
+
+    disabled = build_followup_preview(
+        temp_db_session,
+        record,
+        delay_days=7,
+        now=NOW,
+        ai_value_prop=False,
+    )
+    assert disabled.value_prop_source == "deterministic"
+    assert "7 years" in disabled.body
+
+    def fabricated(_prompt: str, *, settings: LLMSettings) -> LLMResult:
+        return LLMResult(
+            provider="openrouter",
+            model="test-model",
+            payload={"value_proposition": "I bring 12 years of enterprise delivery."},
+            raw_text="{}",
+        )
+
+    rejected = build_followup_preview(
+        temp_db_session,
+        record,
+        delay_days=7,
+        now=NOW,
+        llm_generate=fabricated,
+        llm_settings=LLMSettings(openrouter_api_key="k", openrouter_model="m"),
+    )
+    assert rejected.value_prop_source == "deterministic"
+    assert any("unverified" in warning for warning in rejected.warnings)
+    assert "12 years" not in rejected.body
+
+    def unavailable(_prompt: str, *, settings: LLMSettings) -> LLMResult:
+        raise LLMConfigurationError("No LLM provider is configured.")
+
+    offline = build_followup_preview(
+        temp_db_session,
+        record,
+        delay_days=7,
+        now=NOW,
+        llm_generate=unavailable,
+    )
+    assert offline.value_prop_source == "deterministic"
+    assert any("Deterministic" in warning or "AI value proposition skipped" in warning
+               for warning in offline.warnings)
+
+
+def test_follow_up_preview_selects_a_validated_resume_attachment(
+    temp_db_session: Session,
+    tmp_path: Path,
+) -> None:
+    clients_dir = tmp_path / "clients"
+    clients_dir.mkdir()
+    output_dir = tmp_path / "scratch"
+    output_dir.mkdir()
+
+    candidate = _make_candidate(temp_db_session, "attach_cand")
+    record = _make_outreach(
+        temp_db_session,
+        candidate,
+        email="attach@agency.example",
+        message_id="<attach-thread@agency.example>",
+        days_ago=10,
+    )
+
+    customized = output_dir / "attach_cand_Resume_1700000000.pdf"
+    customized.write_bytes(b"%PDF-1.4 customized")
+
+    preview = build_followup_preview(
+        temp_db_session,
+        record,
+        delay_days=7,
+        now=NOW,
+        clients_dir=clients_dir,
+        resume_output_dir=output_dir,
+        ai_value_prop=False,
+    )
+    assert preview.attachment_path is not None
+    assert preview.attachment_path.endswith(".pdf")
+    assert preview.attachment_source == "customized_resume"
+
+    configured = clients_dir / "attach_cand_resume.pdf"
+    configured.write_bytes(b"%PDF-1.4 configured")
+    candidate.resume_candidates = ["clients/attach_cand_resume.pdf"]
+    temp_db_session.commit()
+    temp_db_session.refresh(candidate)
+
+    configured_preview = build_followup_preview(
+        temp_db_session,
+        record,
+        delay_days=7,
+        now=NOW,
+        clients_dir=clients_dir,
+        ai_value_prop=False,
+    )
+    assert configured_preview.attachment_source == "configured_resume"
+    assert configured_preview.attachment_path is not None
+    assert configured_preview.attachment_path.endswith("attach_cand_resume.pdf")
+
+
+def test_follow_up_preview_shows_cc_and_admin_bcc(
+    temp_db_session: Session,
+) -> None:
+    candidate = create_candidate(
+        temp_db_session,
+        {
+            "slug": "cc_cand",
+            "name": "Casey Cruz",
+            "email": "casey@acme-staffing.com",
+            "primary_role": "Java Developer",
+        },
+    )
+    record = _make_outreach(
+        temp_db_session,
+        candidate,
+        email="cc@agency.example",
+        message_id="<cc-thread@agency.example>",
+        days_ago=10,
+    )
+    settings = EmailSettings(
+        mock_mode=True,
+        team_lead_cc_email="lead@acme-staffing.com",
+        admin_bcc_email="admin@acme-staffing.com",
+    )
+
+    preview = build_followup_preview(
+        temp_db_session,
+        record,
+        settings=settings,
+        delay_days=7,
+        now=NOW,
+        ai_value_prop=False,
+    )
+
+    assert preview.cc == ["casey@acme-staffing.com", "lead@acme-staffing.com"]
+    assert preview.bcc == ["admin@acme-staffing.com"]
+
+    # CC_CANDIDATE=false removes only the candidate address.
+    no_candidate_cc = build_followup_preview(
+        temp_db_session,
+        record,
+        settings=settings.model_copy(update={"candidate_cc_enabled": False}),
+        delay_days=7,
+        now=NOW,
+        ai_value_prop=False,
+    )
+    assert no_candidate_cc.cc == ["lead@acme-staffing.com"]
+
+
+def test_real_follow_up_consumes_the_daily_delivery_limit(
+    temp_db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate = _make_candidate(temp_db_session, "limit_cand")
+    first = _make_outreach(
+        temp_db_session,
+        candidate,
+        email="first@acme-staffing.com",
+        message_id="<limit-1@acme-staffing.com>",
+        days_ago=10,
+    )
+    second = _make_outreach(
+        temp_db_session,
+        candidate,
+        email="second@acme-staffing.com",
+        message_id="<limit-2@acme-staffing.com>",
+        days_ago=10,
+    )
+    _install_fake_smtp_ssl(monkeypatch)
+
+    result = send_followup(
+        temp_db_session,
+        outreach_id=first.id,
+        confirmed=True,
+        settings=_smtp_ssl_settings(),
+        now=NOW,
+        daily_limit=1,
+    )
+    assert result.status == "sent"
+    assert daily_delivery_usage(temp_db_session, limit=1, now=NOW).real_sent == 1
+
+    with pytest.raises(DeliveryLimitExceededError):
+        send_followup(
+            temp_db_session,
+            outreach_id=second.id,
+            confirmed=True,
+            settings=_smtp_ssl_settings(),
+            now=NOW,
+            daily_limit=1,
+        )
+    temp_db_session.refresh(second)
+    assert second.followup_status is None
+    assert second.followup_count == 0
+
+    # Simulated follow-ups never claim a real slot, even with a zero budget.
+    mock_result = send_followup(
+        temp_db_session,
+        outreach_id=second.id,
+        confirmed=True,
+        settings=_mock_email_settings(),
+        now=NOW,
+        daily_limit=0,
+    )
+    assert mock_result.status == "mock_sent"
+    assert daily_delivery_usage(temp_db_session, limit=1, now=NOW).real_sent == 1
+
+
+def test_definite_follow_up_failure_releases_the_daily_slot(
+    temp_db_session: Session,
+) -> None:
+    candidate = _make_candidate(temp_db_session, "release_cand")
+    record = _make_outreach(
+        temp_db_session,
+        candidate,
+        email="release@acme-staffing.com",
+        message_id="<release-thread@acme-staffing.com>",
+        days_ago=10,
+    )
+
+    # An invalid attachment fails before SMTP, so the claimed slot is returned.
+    with pytest.raises(FollowUpError):
+        send_followup(
+            temp_db_session,
+            outreach_id=record.id,
+            confirmed=True,
+            settings=_smtp_ssl_settings(),
+            attachment_path="clients/does_not_exist.pdf",
+            now=NOW,
+            daily_limit=5,
+        )
+
+    assert daily_delivery_usage(temp_db_session, limit=5, now=NOW).real_sent == 0
+    temp_db_session.refresh(record)
+    assert record.followup_status == "failed"

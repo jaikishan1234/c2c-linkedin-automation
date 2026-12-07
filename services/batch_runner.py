@@ -79,6 +79,9 @@ class BatchCandidateSummary(BaseModel):
     leads_duplicate: int = 0
     pending_recruiters: int = 0
     drafts_prepared: int = 0
+    ai_customization_requested: bool = False
+    resume_customized: bool = False
+    customized_resume: str | None = None
     simulated_sends: int = 0
     skipped_already_contacted: int = 0
     skipped_daily_limit: int = 0
@@ -99,6 +102,7 @@ class BatchRunResult(BaseModel):
     simulated_deliveries: bool = False
     throttle_seconds: float = 0.0
     per_candidate_limit: int = DEFAULT_PER_CANDIDATE_LIMIT
+    customize_resumes: bool = False
     candidates: list[BatchCandidateSummary] = Field(default_factory=list)
     total_leads_extracted: int = 0
     total_leads_inserted: int = 0
@@ -195,6 +199,97 @@ def _pending_recruiters(
     return queue, skipped
 
 
+def _newest_customized_resume(
+    output_dir: Path | None,
+    slug: str,
+    suffix: str,
+    *,
+    since: float | None = None,
+) -> Path | None:
+    """Return the newest tailored resume written for this candidate, if any."""
+    if output_dir is None:
+        return None
+    try:
+        matches = [
+            path
+            for path in Path(output_dir).glob(f"{(slug or 'candidate').lower()}_Resume_*{suffix}")
+            if since is None or path.stat().st_mtime >= since
+        ]
+    except OSError:  # pragma: no cover - unreadable output directory
+        return None
+    if not matches:
+        return None
+    return max(matches, key=lambda path: path.stat().st_mtime)
+
+
+def _customize_resume_for_candidate(
+    candidate: Candidate,
+    leads: Sequence[object],
+    *,
+    role: str | None,
+    clients_dir: Path,
+    resume_output_dir: Path | None,
+    customize_fn: Callable[..., object] | None = None,
+) -> tuple[str, list[str]]:
+    """Tailor one candidate's resume for draft preparation; raise on failure.
+
+    The caller isolates failures per candidate, so an LLM/Word problem never
+    aborts the batch or affects other candidates.
+    """
+    job_description = ""
+    jd_keywords: list[str] = []
+    for lead in leads:
+        text = (getattr(lead, "post_content", None) or "").strip()
+        if text:
+            job_description = text
+            jd_keywords = list(getattr(lead, "jd_keywords", None) or [])
+            break
+
+    runner = customize_fn
+    if runner is None:
+        from services.resume_customizer import customize_resume
+
+        runner = customize_resume
+
+    started = time.time()
+    try:
+        result = runner(
+            candidate=candidate,
+            job_category=role or candidate.primary_role,
+            location=candidate.location,
+            jd_keywords=jd_keywords,
+            job_description=job_description or None,
+            clients_dir=clients_dir,
+            output_dir=resume_output_dir,
+            compile_pdf=True,
+        )
+    except Exception as exc:
+        # A Word/PDF compilation failure can still leave a usable DOCX behind.
+        fallback = _newest_customized_resume(
+            resume_output_dir,
+            candidate.slug or "candidate",
+            ".docx",
+            since=started,
+        )
+        if fallback is None:
+            raise
+        return str(fallback), [
+            "AI resume customization produced a DOCX, but PDF compilation failed "
+            f"({exc}); compile it or attach it separately before sending."
+        ]
+
+    output = getattr(result, "output_pdf", None) or getattr(result, "output_docx", None)
+    if not output:
+        raise BatchRunError("Resume customization returned no output document.")
+    warnings = list(getattr(result, "warnings", None) or [])
+    if not getattr(result, "output_pdf", None):
+        warnings.append(
+            "The AI-customized resume was saved as a DOCX; only a compiled PDF can be "
+            "attached to an email."
+        )
+    return str(output), warnings
+
+
 def _draft_for(candidate: Candidate, email: str, recruiter_name: str, role: str | None):
     """Render the deterministic outreach draft for one pending recruiter."""
     return render_email_template(
@@ -226,6 +321,9 @@ def _process_candidate(
     sleep_fn: Callable[[float], None],
     throttle_seconds: float,
     reference_time: datetime | None,
+    customize_resumes: bool = False,
+    resume_output_dir: Path | None = None,
+    customize_fn: Callable[..., object] | None = None,
 ) -> BatchCandidateSummary:
     """Process one candidate, isolating failures to this candidate."""
     summary = BatchCandidateSummary(
@@ -277,6 +375,28 @@ def _process_candidate(
     summary.pending_recruiters = len(queue)
     summary.skipped_already_contacted = skipped
 
+    # 4. Optional AI resume customization for the prepared drafts (off by default).
+    if customize_resumes and queue:
+        summary.ai_customization_requested = True
+        try:
+            customized_resume, customization_warnings = _customize_resume_for_candidate(
+                candidate,
+                leads,
+                role=queue[0][2],
+                clients_dir=clients_dir,
+                resume_output_dir=resume_output_dir,
+                customize_fn=customize_fn,
+            )
+        except Exception as exc:  # noqa: BLE001 - isolated per candidate
+            summary.warnings.append(
+                "AI resume customization failed for this candidate; the configured resume "
+                f"is kept for its drafts ({exc})."
+            )
+        else:
+            summary.resume_customized = True
+            summary.customized_resume = customized_resume
+            summary.warnings.extend(customization_warnings)
+
     if dry_run or not simulated:
         # Dry run and real-mode batches only prepare drafts; nothing is dispatched.
         summary.drafts_prepared = len(queue)
@@ -288,7 +408,7 @@ def _process_candidate(
             )
         return summary
 
-    # 4. Simulated (mock) deliveries only — never touches the real daily limit.
+    # 5. Simulated (mock) deliveries only — never touches the real daily limit.
     dispatched = 0
     for index, (email, recruiter_name, role) in enumerate(queue):
         draft = _draft_for(candidate, email, recruiter_name, role)
@@ -353,6 +473,9 @@ def run_batch(
     sleep_fn: Callable[[float], None] = time.sleep,
     now: datetime | None = None,
     reference_time: datetime | None = None,
+    customize_resumes: bool = False,
+    resume_output_dir: Path | None = None,
+    customize_fn: Callable[..., object] | None = None,
 ) -> BatchRunResult:
     """Run the multi-candidate batch workflow with per-candidate summaries."""
     if not dry_run and not confirmed:
@@ -395,6 +518,9 @@ def run_batch(
                     sleep_fn=sleep_fn,
                     throttle_seconds=throttle,
                     reference_time=reference_time,
+                    customize_resumes=customize_resumes,
+                    resume_output_dir=resume_output_dir,
+                    customize_fn=customize_fn,
                 )
             )
         except (CollectorError, DatabaseServiceError, CandidateValidationError) as exc:
@@ -435,6 +561,7 @@ def run_batch(
         simulated_deliveries=simulated and not dry_run,
         throttle_seconds=throttle,
         per_candidate_limit=limit_per_candidate,
+        customize_resumes=customize_resumes,
         candidates=summaries,
         total_leads_extracted=sum(item.leads_extracted for item in summaries),
         total_leads_inserted=sum(item.leads_inserted for item in summaries),

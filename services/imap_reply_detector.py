@@ -37,6 +37,8 @@ DEFAULT_MAILBOX = "INBOX"
 DEFAULT_LOOKBACK_DAYS = 30
 MIN_LOOKBACK_DAYS = 1
 MAX_LOOKBACK_DAYS = 365
+# Hard safeguard on the search span when anchoring on old pending sends.
+MAX_SEARCH_SPAN_DAYS = 365
 DEFAULT_TIMEOUT_SECONDS = 30.0
 FETCH_BATCH_SIZE = 100
 HEADER_FIELDS = (
@@ -118,6 +120,8 @@ class ReplySyncResult(BaseModel):
 
     mailbox: str
     searched_since: str
+    window_source: str = "lookback_fallback"
+    window_clamped: bool = False
     messages_scanned: int
     malformed_messages: int = 0
     ambiguous_messages: int = 0
@@ -259,18 +263,39 @@ def clamp_lookback_days(value: int | None) -> int:
     return min(max(int(value), MIN_LOOKBACK_DAYS), MAX_LOOKBACK_DAYS)
 
 
+def resolve_search_window(
+    pending: list[OutreachHistory],
+    *,
+    lookback_days: int,
+    now: datetime | None = None,
+) -> tuple[datetime, str, bool]:
+    """Return (search cutoff, window source, clamped) for the IMAP ``SINCE`` search.
+
+    The window starts at the oldest still-unreplied successful send, so a reply
+    to an older campaign is never skipped. ``REPLY_LOOKBACK_DAYS`` is only the
+    fallback when nothing is pending, and a ``MAX_SEARCH_SPAN_DAYS`` safeguard
+    stops a long-dormant record from forcing an unbounded mailbox scan (the
+    clamp is reported in the sync result and its errors).
+    """
+    moment = _now(now)
+    if not pending:
+        return moment - timedelta(days=lookback_days), "lookback_fallback", False
+    oldest = min(_as_aware(record.timestamp) for record in pending)
+    safeguard = moment - timedelta(days=MAX_SEARCH_SPAN_DAYS)
+    if oldest < safeguard:
+        return safeguard, "oldest_pending", True
+    return oldest, "oldest_pending", False
+
+
 def lookup_cutoff(
     pending: list[OutreachHistory],
     *,
     lookback_days: int,
     now: datetime | None = None,
 ) -> datetime:
-    """Search from the oldest pending send, bounded by the lookback window."""
-    floor = _now(now) - timedelta(days=lookback_days)
-    if not pending:
-        return floor
-    oldest = min(_as_aware(record.timestamp) for record in pending)
-    return max(oldest, floor)
+    """Return the IMAP search cutoff for the current pending outreach records."""
+    cutoff, _, _ = resolve_search_window(pending, lookback_days=lookback_days, now=now)
+    return cutoff
 
 
 def imap_since_date(value: datetime) -> str:
@@ -389,7 +414,11 @@ def sync_replies(
     effective_lookback = clamp_lookback_days(
         lookback_days if lookback_days is not None else active.lookback_days
     )
-    cutoff = lookup_cutoff(pending, lookback_days=effective_lookback, now=now)
+    cutoff, window_source, window_clamped = resolve_search_window(
+        pending,
+        lookback_days=effective_lookback,
+        now=now,
+    )
     since_label = imap_since_date(cutoff)
 
     messages, scanned, malformed, errors = _fetch_reply_messages(
@@ -398,6 +427,12 @@ def sync_replies(
         message_limit=message_limit,
         imap_factory=imap_factory,
     )
+    if window_clamped:
+        errors.append(
+            "The oldest pending outreach is more than "
+            f"{MAX_SEARCH_SPAN_DAYS} days old; the mailbox search was clamped to that "
+            "safeguard, so older replies may need a manual check."
+        )
 
     # 1. Exact threading identifiers always win and cannot be ambiguous.
     thread_matched: set[int] = {
@@ -461,6 +496,8 @@ def sync_replies(
     return ReplySyncResult(
         mailbox=active.mailbox,
         searched_since=since_label,
+        window_source=window_source,
+        window_clamped=window_clamped,
         messages_scanned=scanned,
         malformed_messages=malformed,
         ambiguous_messages=ambiguous,

@@ -2,13 +2,19 @@
 
 Only real (SMTP) deliveries consume the daily counter. Simulated (mock) deliveries
 never touch it, so dry runs and test batches cannot exhaust the live budget.
+
+Real deliveries are additionally spaced by a process-wide throttle
+(``EMAIL_THROTTLE_SECONDS``, default 3 seconds) so concurrent requests cannot
+fire several Gmail messages back to back.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from pydantic import BaseModel
@@ -25,6 +31,8 @@ MIN_DAILY_DELIVERY_LIMIT = 0
 MAX_DAILY_DELIVERY_LIMIT = 1000
 DEFAULT_THROTTLE_SECONDS = 3.0
 MAX_THROTTLE_SECONDS = 60.0
+DEFAULT_REAL_THROTTLE_SECONDS = 3.0
+MAX_REAL_THROTTLE_SECONDS = 60.0
 
 _CLAIM_RETRIES = 3
 
@@ -38,10 +46,16 @@ class DeliveryLimitExceededError(DeliveryLimitError):
 
 
 class DeliveryLimitSettings(BaseModel):
-    """Daily delivery limit and throttling configuration loaded from the environment."""
+    """Daily delivery limit and throttling configuration loaded from the environment.
+
+    ``throttle_seconds`` spaces simulated batch deliveries
+    (``BATCH_THROTTLE_SECONDS``); ``real_throttle_seconds`` spaces real SMTP
+    deliveries (``EMAIL_THROTTLE_SECONDS``, default 3 seconds).
+    """
 
     daily_limit: int = DEFAULT_DAILY_DELIVERY_LIMIT
     throttle_seconds: float = DEFAULT_THROTTLE_SECONDS
+    real_throttle_seconds: float = DEFAULT_REAL_THROTTLE_SECONDS
 
     @classmethod
     def from_env(cls) -> DeliveryLimitSettings:
@@ -55,9 +69,17 @@ class DeliveryLimitSettings(BaseModel):
             throttle = float(raw_throttle)
         except ValueError:
             throttle = DEFAULT_THROTTLE_SECONDS
+        raw_real_throttle = os.getenv(
+            "EMAIL_THROTTLE_SECONDS", str(DEFAULT_REAL_THROTTLE_SECONDS)
+        ).strip()
+        try:
+            real_throttle = float(raw_real_throttle)
+        except ValueError:
+            real_throttle = DEFAULT_REAL_THROTTLE_SECONDS
         return cls(
             daily_limit=min(max(limit, MIN_DAILY_DELIVERY_LIMIT), MAX_DAILY_DELIVERY_LIMIT),
             throttle_seconds=min(max(throttle, 0.0), MAX_THROTTLE_SECONDS),
+            real_throttle_seconds=min(max(real_throttle, 0.0), MAX_REAL_THROTTLE_SECONDS),
         )
 
 
@@ -197,6 +219,71 @@ def release_daily_delivery(db: Session, *, now: datetime | None = None) -> Daily
         db.rollback()
         raise DeliveryLimitError(f"Failed to release a daily delivery slot: {exc}") from exc
     return daily_delivery_usage(db, now=now)
+
+
+class RealSendThrottle:
+    """Process-wide gate that spaces real SMTP deliveries.
+
+    The lock is held while waiting, so two concurrent requests cannot dispatch
+    inside the same throttle window: each dispatch starts at least ``seconds``
+    after the previous one. The gate is intentionally per-process; separate
+    installations sharing one Gmail account need their own deployment limits.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last_dispatch: float | None = None
+
+    def wait(
+        self,
+        seconds: float,
+        *,
+        sleep_fn: Callable[[float], None] | None = None,
+        monotonic: Callable[[], float] | None = None,
+    ) -> float:
+        """Block until the throttle window has elapsed; return seconds waited."""
+        if seconds <= 0:
+            return 0.0
+        clock = monotonic or time.monotonic
+        sleeper = sleep_fn or time.sleep
+        waited = 0.0
+        with self._lock:
+            now = clock()
+            if self._last_dispatch is not None:
+                remaining = seconds - (now - self._last_dispatch)
+                if remaining > 0:
+                    sleeper(remaining)
+                    waited = remaining
+            self._last_dispatch = clock()
+        return waited
+
+    def reset(self) -> None:
+        """Clear the recorded dispatch time (used by tests and manual resets)."""
+        with self._lock:
+            self._last_dispatch = None
+
+
+_REAL_SEND_THROTTLE = RealSendThrottle()
+
+
+def throttle_real_send(
+    seconds: float | None = None,
+    *,
+    sleep_fn: Callable[[float], None] | None = None,
+    monotonic: Callable[[], float] | None = None,
+) -> float:
+    """Wait for the real-delivery throttle window and return seconds waited."""
+    active = (
+        DeliveryLimitSettings.from_env().real_throttle_seconds
+        if seconds is None
+        else max(float(seconds), 0.0)
+    )
+    return _REAL_SEND_THROTTLE.wait(active, sleep_fn=sleep_fn, monotonic=monotonic)
+
+
+def reset_real_send_throttle() -> None:
+    """Reset the process-wide real-delivery throttle (tests only)."""
+    _REAL_SEND_THROTTLE.reset()
 
 
 def seconds_until_next_day(now: datetime | None = None) -> int:

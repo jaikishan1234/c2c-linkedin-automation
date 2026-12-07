@@ -339,6 +339,8 @@ def render_email_outreach(
             st.session_state["outreach_subject"] = preview.get("subject", "")
             st.session_state["outreach_body"] = preview.get("body", "")
             st.session_state["outreach_jd_keywords"] = preview.get("jd_keywords") or []
+            st.session_state["outreach_cc"] = ", ".join(preview.get("cc") or [])
+            st.session_state["outreach_bcc"] = ", ".join(preview.get("bcc") or [])
             st.session_state["outreach_confirmed"] = False
         except BackendClientError as exc:
             st.error(f"Could not generate email preview: {exc}")
@@ -393,6 +395,8 @@ def render_email_outreach(
 
     with st.expander("Rendered Email Preview", expanded=True):
         st.markdown(f"**To:** {_display_value(recipient, 'No valid recipient')}")
+        st.markdown(f"**Cc:** {_display_value(cc_raw.strip(), 'none')}")
+        st.markdown(f"**Bcc:** {_display_value(bcc_raw.strip(), 'none')}")
         st.markdown(f"**Subject:** {_display_value(edited_subject)}")
         st.text(edited_body)
 
@@ -540,6 +544,21 @@ def render_followup_center(client: BackendClient) -> None:
         f"References: {_display_value(preview.get('references'))}"
     )
     st.info(f"Recipient: **{_display_value(preview.get('recipient_email'))}**")
+    st.caption(
+        f"Cc: {', '.join(preview.get('cc') or []) or 'none'} | "
+        f"Bcc: {', '.join(preview.get('bcc') or []) or 'none'}"
+    )
+    st.caption(
+        "Value proposition source: "
+        f"{_display_value(preview.get('value_prop_source'), 'deterministic')}"
+    )
+    if preview.get("attachment_path"):
+        st.caption(
+            f"Attachment selected for review ({_display_value(preview.get('attachment_source'))}): "
+            f"{preview['attachment_path']}"
+        )
+    for warning in preview.get("warnings") or []:
+        st.warning(warning)
 
     subject = st.text_input(
         "Follow-up Subject",
@@ -574,7 +593,9 @@ def render_followup_center(client: BackendClient) -> None:
                 confirmed=True,
                 subject=subject.strip() or None,
                 body=body.strip() or None,
-                attachment_path=attachment_path.strip() or None,
+                attachment_path=attachment_path.strip()
+                or preview.get("attachment_path")
+                or None,
             )
         except BackendClientError as exc:
             st.error(f"Follow-up send failed: {exc}")
@@ -755,6 +776,12 @@ def render_batch_processing(
             key="batch_daily_limit",
         )
 
+    customize_resumes = st.checkbox(
+        "Customize each candidate's resume with AI while preparing drafts (optional)",
+        value=False,
+        key="batch_customize_resumes",
+    )
+
     throttle_seconds = st.number_input(
         "Throttle between simulated sends (seconds)",
         min_value=0.0,
@@ -782,6 +809,7 @@ def render_batch_processing(
                     "daily_limit": int(daily_limit),
                     "per_candidate_limit": int(per_candidate_limit),
                     "throttle_seconds": float(throttle_seconds),
+                    "customize_resumes": customize_resumes,
                 }
             )
         except BackendClientError as exc:
@@ -823,6 +851,7 @@ def render_batch_processing(
                     "Drafts": item.get("drafts_prepared", 0),
                     "Simulated": item.get("simulated_sends", 0),
                     "Skipped (Contacted)": item.get("skipped_already_contacted", 0),
+                    "AI Resume": "yes" if item.get("resume_customized") else "no",
                 }
                 for item in result.get("candidates") or []
             ]

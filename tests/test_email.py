@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import smtplib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -18,12 +19,19 @@ from database.service import (
 )
 from main import app
 from routes.candidates import get_clients_dir
+from services.delivery_limits import (
+    DEFAULT_REAL_THROTTLE_SECONDS,
+    DeliveryLimitSettings,
+    throttle_real_send,
+)
 from services.email_service import (
     EmailSendError,
     EmailSettings,
     EmailValidationError,
     is_fictional_or_placeholder_email,
     is_valid_email_syntax,
+    resolve_default_bcc,
+    resolve_default_cc,
     sanitize_attachment_filename,
     send_email,
 )
@@ -585,4 +593,133 @@ def test_sqlite_foreign_keys_enabled_and_legacy_lead_backfill(tmp_path: Path) ->
         ).scalar()
         assert status_val == "pending"
     engine.dispose()
+
+
+def test_real_send_throttle_defaults_to_three_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("EMAIL_THROTTLE_SECONDS", raising=False)
+    assert DeliveryLimitSettings.from_env().real_throttle_seconds == 3.0
+    assert DEFAULT_REAL_THROTTLE_SECONDS == 3.0
+
+    monkeypatch.setenv("EMAIL_THROTTLE_SECONDS", "0.5")
+    assert DeliveryLimitSettings.from_env().real_throttle_seconds == 0.5
+    monkeypatch.setenv("EMAIL_THROTTLE_SECONDS", "999")
+    assert DeliveryLimitSettings.from_env().real_throttle_seconds == 60.0
+
+
+def test_real_send_throttle_spaces_concurrent_dispatch() -> None:
+    clock = {"now": 0.0}
+    sleeps: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock["now"] += seconds
+
+    def wait() -> None:
+        throttle_real_send(3.0, sleep_fn=fake_sleep, monotonic=lambda: clock["now"])
+
+    # Concurrent approvals share the gate: only the later one waits the window.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _: wait(), range(2)))
+
+    assert sleeps == [3.0]
+
+
+def test_default_cc_and_bcc_are_configurable_and_visible() -> None:
+    settings = EmailSettings(
+        mock_mode=True,
+        candidate_cc_enabled=True,
+        team_lead_cc_email="lead@acme-staffing.com",
+        admin_bcc_email="admin@acme-staffing.com",
+    )
+
+    assert resolve_default_cc(
+        settings,
+        candidate_email="alex.rivera@acme-staffing.com",
+        recipient="recruiter@acme-staffing.com",
+    ) == ["alex.rivera@acme-staffing.com", "lead@acme-staffing.com"]
+    assert resolve_default_bcc(settings) == ["admin@acme-staffing.com"]
+
+    # Fictional candidate or recipient-identical addresses are never auto-CC'd.
+    assert resolve_default_cc(
+        settings,
+        candidate_email="alex@fictional.example",
+        recipient="recruiter@acme-staffing.com",
+    ) == ["lead@acme-staffing.com"]
+    assert resolve_default_cc(
+        settings,
+        candidate_email="recruiter@acme-staffing.com",
+        recipient="recruiter@acme-staffing.com",
+    ) == ["lead@acme-staffing.com"]
+
+    disabled = settings.model_copy(update={"candidate_cc_enabled": False})
+    assert resolve_default_cc(
+        disabled,
+        candidate_email="alex.rivera@acme-staffing.com",
+        recipient="recruiter@acme-staffing.com",
+    ) == ["lead@acme-staffing.com"]
+    assert resolve_default_bcc(EmailSettings()) == []
+
+
+def test_cc_settings_load_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CC_CANDIDATE", "false")
+    monkeypatch.setenv("TEAM_LEAD_CC_EMAIL", "lead@acme-staffing.com")
+    settings = EmailSettings.from_env()
+    assert settings.candidate_cc_enabled is False
+    assert settings.team_lead_cc_email == "lead@acme-staffing.com"
+
+    monkeypatch.setenv("CC_CANDIDATE", "true")
+    assert EmailSettings.from_env().candidate_cc_enabled is True
+
+
+def test_email_preview_lists_cc_and_bcc_before_approval(
+    api_client: ASGITestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEAM_LEAD_CC_EMAIL", "lead@acme-staffing.com")
+    monkeypatch.setenv("ADMIN_BCC_EMAIL", "admin@acme-staffing.com")
+    monkeypatch.delenv("CC_CANDIDATE", raising=False)
+
+    candidate_resp = api_client.post(
+        "/api/candidates",
+        json_body={
+            "slug": "cc_preview_cand",
+            "name": "Casey Cruz",
+            "email": "casey@acme-staffing.com",
+            "primary_role": "Java Developer",
+        },
+    )
+    assert candidate_resp.status_code == 201
+    candidate_id = candidate_resp.json()["id"]
+
+    import_resp = api_client.post(
+        "/api/leads/import",
+        json_body={
+            "leads": [
+                {
+                    "post_id": "cc-preview-1",
+                    "recruiter_name": "Elena Vance",
+                    "recruiter_email": "elena@northstar-staffing.com",
+                    "company": "Northstar",
+                    "job_category": "Java Developer C2C",
+                    "location": "Dallas, TX",
+                }
+            ]
+        },
+    )
+    assert import_resp.status_code == 201
+    lead_id = import_resp.json()["inserted_ids"][0]
+
+    preview = api_client.post(
+        "/api/outreach/preview",
+        json_body={"lead_id": lead_id, "candidate_id": candidate_id},
+    )
+    assert preview.status_code == 200
+    data = preview.json()
+    assert data["recipient_email"] == "elena@northstar-staffing.com"
+    assert data["cc"] == ["casey@acme-staffing.com", "lead@acme-staffing.com"]
+    assert data["bcc"] == ["admin@acme-staffing.com"]
 

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from database.connection import create_db_engine, get_db, init_db
 from main import app
+from services.delivery_limits import reset_real_send_throttle
 
 
 @dataclass
@@ -120,6 +121,15 @@ class ASGITestClient:
             body=b"".join(chunks),
             headers=response_headers,
         )
+
+
+@pytest.fixture(autouse=True)
+def _no_real_send_delay(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Keep real-delivery throttling at zero except in its dedicated tests."""
+    monkeypatch.setenv("EMAIL_THROTTLE_SECONDS", "0")
+    reset_real_send_throttle()
+    yield
+    reset_real_send_throttle()
 
 
 @pytest.fixture()

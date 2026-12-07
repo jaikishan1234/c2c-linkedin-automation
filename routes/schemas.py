@@ -112,13 +112,15 @@ class EmailPreviewRequest(BaseModel):
 
 
 class EmailPreviewResponse(BaseModel):
-    """Rendered email subject and body with recipient validation status."""
+    """Rendered email subject/body plus the CC and BCC the send would use."""
 
     subject: str
     body: str
     recipient_email: str | None = None
     is_valid_recipient: bool
     jd_keywords: list[str] = Field(default_factory=list)
+    cc: list[str] = Field(default_factory=list)
+    bcc: list[str] = Field(default_factory=list)
 
 
 class EmailSendRequest(BaseModel):
@@ -224,6 +226,12 @@ class FollowUpPreviewResponse(BaseModel):
     days_waiting: int
     eligible: bool
     attachment_path: str | None = None
+    attachment_source: str | None = None
+    value_prop: str = ""
+    value_prop_source: str = "deterministic"
+    cc: list[str] = Field(default_factory=list)
+    bcc: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class FollowUpSendRequest(BaseModel):
@@ -266,6 +274,8 @@ class ReplySyncResponse(BaseModel):
 
     mailbox: str
     searched_since: str
+    window_source: str = "lookback_fallback"
+    window_clamped: bool = False
     messages_scanned: int
     malformed_messages: int = 0
     ambiguous_messages: int = 0
@@ -446,6 +456,7 @@ class BatchRunRequest(BaseModel):
     per_candidate_limit: int | None = Field(default=None, ge=1, le=50)
     throttle_seconds: float | None = Field(default=None, ge=0, le=60)
     max_age_hours: float | None = Field(default=24, gt=0)
+    customize_resumes: bool = False
 
 
 class BatchCandidateSummaryResponse(BaseModel):
@@ -463,6 +474,9 @@ class BatchCandidateSummaryResponse(BaseModel):
     leads_duplicate: int = 0
     pending_recruiters: int = 0
     drafts_prepared: int = 0
+    ai_customization_requested: bool = False
+    resume_customized: bool = False
+    customized_resume: str | None = None
     simulated_sends: int = 0
     skipped_already_contacted: int = 0
     skipped_daily_limit: int = 0
@@ -483,6 +497,7 @@ class BatchRunResponse(BaseModel):
     simulated_deliveries: bool = False
     throttle_seconds: float = 0.0
     per_candidate_limit: int = 10
+    customize_resumes: bool = False
     candidates: list[BatchCandidateSummaryResponse] = Field(default_factory=list)
     total_leads_extracted: int = 0
     total_leads_inserted: int = 0

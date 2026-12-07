@@ -56,6 +56,9 @@ class EmailSettings(BaseModel):
     email_from: str = ""
     sender_name: str = "Consulting Team"
     admin_bcc_email: str | None = None
+    # Optional, operator-visible CC defaults (company spec: CC candidate + lead).
+    candidate_cc_enabled: bool = True
+    team_lead_cc_email: str | None = None
 
     @classmethod
     def from_env(cls) -> EmailSettings:
@@ -82,6 +85,8 @@ class EmailSettings(BaseModel):
             "smtp.gmail.com" if (gmail_email or gmail_app_password) else ""
         )
         admin_bcc = os.getenv("ADMIN_BCC_EMAIL", "").strip() or None
+        cc_candidate_raw = os.getenv("CC_CANDIDATE", "true").strip().lower()
+        team_lead_cc = os.getenv("TEAM_LEAD_CC_EMAIL", "").strip() or None
 
         return cls(
             mock_mode=mock_raw not in {"false", "0", "no"},
@@ -94,6 +99,8 @@ class EmailSettings(BaseModel):
             email_from=email_from,
             sender_name=os.getenv("SENDER_NAME", "Consulting Team").strip() or "Consulting Team",
             admin_bcc_email=admin_bcc,
+            candidate_cc_enabled=cc_candidate_raw not in {"false", "0", "no"},
+            team_lead_cc_email=team_lead_cc,
         )
 
 
@@ -150,6 +157,45 @@ def _normalize_email_list(addresses: Sequence[str] | str | None) -> list[str]:
             if addr not in normalized:
                 normalized.append(addr)
     return normalized
+
+
+def resolve_default_cc(
+    settings: EmailSettings,
+    *,
+    candidate_email: str | None = None,
+    recipient: str | None = None,
+) -> list[str]:
+    """Return the configured default CC recipients for operator review.
+
+    The candidate address is only added when ``CC_CANDIDATE`` is enabled, the
+    stored address is syntactically valid, and it is neither a reserved
+    fictional/testing domain nor the primary recipient; the optional team lead
+    address (``TEAM_LEAD_CC_EMAIL``) is added when configured. Admin BCC handling
+    stays separate so it continues to work unchanged.
+    """
+    recipients: list[str] = []
+    primary = (recipient or "").strip().lower()
+    if (
+        settings.candidate_cc_enabled
+        and candidate_email
+        and is_valid_email_syntax(candidate_email)
+        and not is_fictional_or_placeholder_email(candidate_email)
+    ):
+        candidate_address = validate_recipient_email(candidate_email)
+        if candidate_address.lower() != primary:
+            recipients.append(candidate_address)
+    if settings.team_lead_cc_email:
+        for address in _normalize_email_list(settings.team_lead_cc_email):
+            if address not in recipients and address.lower() != primary:
+                recipients.append(address)
+    return recipients
+
+
+def resolve_default_bcc(settings: EmailSettings) -> list[str]:
+    """Return the configured admin BCC recipients for operator review."""
+    if not settings.admin_bcc_email:
+        return []
+    return _normalize_email_list(settings.admin_bcc_email)
 
 
 def is_fictional_or_placeholder_email(email: str) -> bool:

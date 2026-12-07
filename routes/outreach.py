@@ -45,6 +45,8 @@ from services.email_service import (
     EmailValidationError,
     generate_message_id,
     is_valid_email_syntax,
+    resolve_default_bcc,
+    resolve_default_cc,
     send_email,
 )
 from services.delivery_limits import (
@@ -53,6 +55,7 @@ from services.delivery_limits import (
     DeliveryLimitSettings,
     claim_daily_delivery,
     release_daily_delivery,
+    throttle_real_send,
 )
 from services.followup_service import (
     FollowUpConfirmationError,
@@ -156,6 +159,12 @@ def preview_email(
         recipient_email=recruiter_email,
         is_valid_recipient=is_valid_email_syntax(recruiter_email),
         jd_keywords=jd_keywords,
+        cc=resolve_default_cc(
+            settings,
+            candidate_email=getattr(candidate, "email", None) if candidate else None,
+            recipient=recruiter_email,
+        ),
+        bcc=resolve_default_bcc(settings),
     )
 
 
@@ -170,6 +179,7 @@ def dispatch_email(
     settings = EmailSettings.from_env()
     is_mock = settings.mock_mode or not settings.smtp_enabled
     candidate_name: str | None = None
+    candidate_email: str | None = None
     recruiter_name = payload.recruiter_name
     role = payload.role
     post_url = payload.post_url
@@ -183,6 +193,7 @@ def dispatch_email(
                     detail=f"Candidate with id {payload.candidate_id} not found",
                 )
             candidate_name = candidate.name
+            candidate_email = candidate.email
             role = role or candidate.primary_role
 
         if payload.lead_id is not None:
@@ -195,6 +206,17 @@ def dispatch_email(
             recruiter_name = recruiter_name or lead.recruiter_name
             post_url = post_url or lead.post_url
             role = role or lead.role or lead.job_category
+
+        # Configured candidate/team-lead CC is visible in the preview and merged here.
+        cc_recipients = resolve_default_cc(
+            settings,
+            candidate_email=candidate_email,
+            recipient=payload.recipient_email,
+        )
+        for address in payload.cc or []:
+            cleaned = str(address).strip()
+            if cleaned and cleaned not in cc_recipients:
+                cc_recipients.append(cleaned)
 
         if is_mock:
             if payload.candidate_id is not None and payload.recipient_email:
@@ -218,7 +240,7 @@ def dispatch_email(
                 body=payload.body,
                 confirmed=payload.confirmed,
                 settings=settings,
-                cc=payload.cc,
+                cc=cc_recipients,
                 bcc=payload.bcc,
                 attachment_path=payload.attachment_path,
                 attachment_candidate_name=candidate_name,
@@ -262,6 +284,8 @@ def dispatch_email(
             except Exception:
                 _release_daily_slot_quietly(db)
                 raise
+            # Space real deliveries; concurrent approvals share this gate.
+            throttle_real_send()
             try:
                 result = send_email(
                     recipient=payload.recipient_email,
@@ -269,7 +293,7 @@ def dispatch_email(
                     body=payload.body,
                     confirmed=payload.confirmed,
                     settings=settings,
-                    cc=payload.cc,
+                    cc=cc_recipients,
                     bcc=payload.bcc,
                     attachment_path=payload.attachment_path,
                     attachment_candidate_name=candidate_name,
@@ -419,6 +443,8 @@ def list_eligible_followups(
 def preview_followup(
     payload: FollowUpPreviewRequest,
     db: Session = Depends(get_db),
+    clients_dir: Path = Depends(get_clients_dir),
+    resume_output_dir: Path = Depends(get_resume_output_dir),
 ) -> FollowUpPreviewResponse:
     """Render the threaded follow-up preview for operator review."""
     try:
@@ -444,7 +470,12 @@ def preview_followup(
         )
 
     try:
-        preview = build_followup_preview(db, record)
+        preview = build_followup_preview(
+            db,
+            record,
+            clients_dir=clients_dir,
+            resume_output_dir=resume_output_dir,
+        )
     except FollowUpError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -474,6 +505,16 @@ def dispatch_followup(
             clients_dir=clients_dir,
             resume_output_dir=resume_output_dir,
         )
+    except DeliveryLimitExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    except DeliveryLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
     except FollowUpConfirmationError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

@@ -603,3 +603,89 @@ def test_migrations_upgrade_legacy_database_and_analytics_still_work(tmp_path: P
     assert counters == 1
     assert lead_status == "pending"
     engine.dispose()
+
+
+def test_batch_ai_resume_customization_is_optional_and_isolated(
+    temp_db_session: Session,
+    tmp_path: Path,
+) -> None:
+    candidate_id = _candidate(temp_db_session, "ai_batch")
+    captured: dict[str, object] = {}
+
+    class FakeResult:
+        output_docx = str(tmp_path / "scratch" / "ai_batch_Resume_1.docx")
+        output_pdf = str(tmp_path / "scratch" / "ai_batch_Resume_1.pdf")
+        warnings = ["summary rewritten"]
+
+    def fake_customize(**kwargs: object) -> FakeResult:
+        captured.update(kwargs)
+        return FakeResult()
+
+    # Off by default: nothing is customized without the explicit option.
+    default_run = run_batch(
+        temp_db_session,
+        candidate_ids=[candidate_id],
+        dry_run=True,
+        reference_time=NOW,
+    )
+    assert default_run.candidates[0].ai_customization_requested is False
+    assert default_run.candidates[0].resume_customized is False
+    assert captured == {}
+
+    result = run_batch(
+        temp_db_session,
+        candidate_ids=[candidate_id],
+        dry_run=True,
+        reference_time=NOW,
+        customize_resumes=True,
+        resume_output_dir=tmp_path / "scratch",
+        customize_fn=fake_customize,
+    )
+    summary = result.candidates[0]
+    assert result.mode == "dry_run"
+    assert result.customize_resumes is True
+    assert summary.ai_customization_requested is True
+    assert summary.resume_customized is True
+    assert summary.customized_resume == FakeResult.output_pdf
+    assert "summary rewritten" in summary.warnings
+    assert summary.drafts_prepared == summary.pending_recruiters > 0
+    assert captured["compile_pdf"] is True
+    assert captured["job_description"]
+    assert _outreach_rows(temp_db_session) == []
+
+
+def test_batch_isolates_ai_customization_failures(
+    temp_db_session: Session,
+    tmp_path: Path,
+) -> None:
+    failing = _candidate(temp_db_session, "ai_fail")
+    healthy = _candidate(temp_db_session, "ai_ok")
+    healthy_pdf = str(tmp_path / "scratch" / "ai_ok_Resume_2.pdf")
+
+    class FakePassed:
+        output_pdf = healthy_pdf
+        warnings: list[str] = []
+
+    def flaky_customize(**kwargs: object) -> object:
+        candidate = kwargs.get("candidate")
+        if getattr(candidate, "slug", "") == "ai_fail":
+            raise RuntimeError("provider quota exceeded")
+        return FakePassed()
+
+    result = run_batch(
+        temp_db_session,
+        candidate_ids=[failing, healthy],
+        dry_run=True,
+        reference_time=NOW,
+        customize_resumes=True,
+        resume_output_dir=tmp_path / "scratch",
+        customize_fn=flaky_customize,
+    )
+    by_id = {item.candidate_id: item for item in result.candidates}
+
+    assert by_id[failing].status == "dry_run"
+    assert by_id[failing].resume_customized is False
+    assert any("AI resume customization failed" in item for item in by_id[failing].warnings)
+    assert by_id[failing].drafts_prepared > 0
+    assert by_id[healthy].resume_customized is True
+    assert by_id[healthy].customized_resume == healthy_pdf

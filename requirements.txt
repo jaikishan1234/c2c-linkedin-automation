@@ -12,8 +12,22 @@ email-validator==2.4.0
 Jinja2==3.1.6
 pytest==9.2.0
 
+# Company specification alignment (PDF Sections 4.1 and 6.1).
+# beautifulsoup4: declared for structured HTML/mailto parsing of collected posts.
+# The current collectors hand plain post text to services/extraction.py, which
+# extracts `mailto:` links and addresses with regular expressions, so nothing
+# imports bs4 at runtime yet; it is available for a future HTML-based collector.
+beautifulsoup4>=4.12.0
+# rich: declared for operator-facing console tables/progress in the PDF's CLI
+# flow. This implementation reports through FastAPI responses and the Streamlit
+# dashboard instead, so no module imports rich today.
+rich>=13.0.0
+
 # AI resume customization (Phase 8).
 python-docx>=1.0.0
 pypdf>=3.17.0
 pdf2docx>=0.5.6
+# DOCX -> PDF via the installed Microsoft Word COM automation (PDF Section 5.3).
 docx2pdf>=0.1.8
+# pywin32 provides the `win32com` client that docx2pdf uses on Windows only.
+pywin32>=306; sys_platform == "win32"

@@ -11,6 +11,7 @@ from automation.collector import CollectorError
 from database.connection import get_db
 from database.service import DatabaseServiceError, get_candidate_by_id, save_leads
 from routes.candidates import get_clients_dir
+from routes.resumes import get_resume_output_dir
 from routes.schemas import BatchRunRequest, BatchRunResponse, PipelineRunRequest, PipelineRunResponse
 from services.batch_runner import BatchConfirmationError, BatchRunError, run_batch
 from services.pipeline import run_lead_pipeline
@@ -84,6 +85,7 @@ def execute_batch(
     payload: BatchRunRequest | None = Body(default=None),
     db: Session = Depends(get_db),
     clients_dir: Path = Depends(get_clients_dir),
+    resume_output_dir: Path = Depends(get_resume_output_dir),
 ) -> BatchRunResponse:
     """Run the safe multi-candidate batch workflow (dry-run by default)."""
     config = payload or BatchRunRequest()
@@ -99,6 +101,8 @@ def execute_batch(
             throttle_seconds=config.throttle_seconds,
             max_age_hours=config.max_age_hours,
             clients_dir=clients_dir,
+            customize_resumes=config.customize_resumes,
+            resume_output_dir=resume_output_dir,
         )
     except BatchConfirmationError as exc:
         raise HTTPException(
