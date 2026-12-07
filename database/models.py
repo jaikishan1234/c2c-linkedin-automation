@@ -127,6 +127,9 @@ class OutreachHistory(Base):
     message_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     followup_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_followup_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Follow-up delivery state machine: None -> sending (reserved) -> sent | failed | uncertain | mock_sent.
+    followup_status: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    followup_reserved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     replied: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     lead: Mapped[Lead | None] = relationship("Lead")

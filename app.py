@@ -8,6 +8,7 @@ from frontend.api_client import BackendClient, BackendClientError
 from frontend.components import (
     render_candidate_management,
     render_email_outreach,
+    render_followup_center,
     render_filters,
     render_lead_details,
     render_lead_table,
@@ -177,6 +178,8 @@ def main() -> None:
     render_resume_customization(leads, client, candidate_id=selected_candidate_id)
     st.divider()
     render_email_outreach(leads, client, candidate_id=selected_candidate_id)
+    st.divider()
+    render_followup_center(client)
     st.divider()
     render_candidate_management(client)
 

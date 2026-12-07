@@ -209,6 +209,75 @@ class BackendClient:
             raise BackendClientError("Unexpected response format from candidate deletion.")
         return data
 
+    def fetch_eligible_followups(
+        self,
+        *,
+        delay_days: int | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Fetch outreach records eligible for follow-up from the backend."""
+        data = self._request(
+            "GET",
+            "/api/outreach/followups/eligible",
+            params={"delay_days": delay_days, "limit": limit},
+        )
+        items = data.get("items", []) if isinstance(data, dict) else []
+        return list(items)
+
+    def preview_followup(self, outreach_id: int) -> dict[str, Any]:
+        """Render a threaded follow-up preview via POST /api/outreach/followups/preview."""
+        data = self._request(
+            "POST",
+            "/api/outreach/followups/preview",
+            json_body={"outreach_id": outreach_id},
+        )
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from follow-up preview.")
+        return data
+
+    def send_followup(
+        self,
+        *,
+        outreach_id: int,
+        confirmed: bool,
+        subject: str | None = None,
+        body: str | None = None,
+        attachment_path: str | None = None,
+        cc: list[str] | None = None,
+        bcc: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Dispatch an approved follow-up via POST /api/outreach/followups/send."""
+        payload: dict[str, Any] = {
+            "outreach_id": outreach_id,
+            "confirmed": confirmed,
+            "subject": subject or None,
+            "body": body or None,
+            "attachment_path": attachment_path or None,
+            "cc": cc or [],
+            "bcc": bcc or [],
+        }
+        data = self._request("POST", "/api/outreach/followups/send", json_body=payload)
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from follow-up send.")
+        return data
+
+    def sync_replies(
+        self,
+        *,
+        lookback_days: int | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Synchronize recruiter replies from Gmail IMAP (read-only)."""
+        data = self._request(
+            "POST",
+            "/api/outreach/sync-replies",
+            json_body={"lookback_days": lookback_days, "limit": limit},
+            timeout=max(self.timeout, 120.0),
+        )
+        if not isinstance(data, dict):
+            raise BackendClientError("Unexpected response format from reply sync.")
+        return data
+
     def customize_resume(
         self,
         *,

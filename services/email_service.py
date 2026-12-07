@@ -107,6 +107,8 @@ class EmailSendResult(BaseModel):
     body: str
     message: str
     message_id: str | None = None
+    in_reply_to: str | None = None
+    references: str | None = None
     cc: list[str] = Field(default_factory=list)
     bcc: list[str] = Field(default_factory=list)
     attachment_filename: str | None = None
@@ -291,6 +293,8 @@ def send_email(
     clients_dir: Path | None = None,
     resume_output_dir: Path | None = None,
     message_id: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> EmailSendResult:
     """Simulate (default) or send an email via Gmail SMTP after explicit user confirmation."""
     if not confirmed:
@@ -337,6 +341,8 @@ def send_email(
             body=clean_body,
             message=f"Mock email simulated for {normalized_recipient} (no external SMTP contacted).",
             message_id=None,
+            in_reply_to=in_reply_to,
+            references=references,
             cc=cc_list,
             bcc=bcc_list,
             attachment_filename=attachment_filename,
@@ -361,6 +367,10 @@ def send_email(
         msg["Bcc"] = ", ".join(bcc_list)
     msg["Subject"] = clean_subject
     msg["Message-ID"] = msg_id
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+    if references:
+        msg["References"] = references
     msg.set_content(clean_body)
 
     if resolved_pdf is not None and attachment_filename is not None:
@@ -421,6 +431,8 @@ def send_email(
         body=clean_body,
         message=f"Email sent to {normalized_recipient}.",
         message_id=msg_id,
+        in_reply_to=in_reply_to,
+        references=references,
         cc=cc_list,
         bcc=bcc_list,
         attachment_filename=attachment_filename,

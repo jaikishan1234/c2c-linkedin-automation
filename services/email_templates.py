@@ -19,6 +19,20 @@ Best regards,
 {{sender_name}}"""
 
 
+DEFAULT_FOLLOWUP_BODY_TEMPLATE = """Hi {{recruiter_name}},
+
+I wanted to follow up on my earlier message about the {{job_category}} opportunity.
+
+{{value_prop}}
+
+If the role is still open, I would be glad to share more details or adjust my profile to your requirements.
+
+Thank you for your time.
+
+Best regards,
+{{sender_name}}"""
+
+
 @dataclass(frozen=True)
 class EmailTemplate:
     """Subject and body template pair using {{placeholder}} tokens."""
@@ -85,6 +99,27 @@ def _build_candidate_summary(
         else "Candidate Profile:"
     )
     return header + "\n" + " | ".join(details)
+
+
+def render_followup_template(
+    *,
+    recruiter_name: str | None = None,
+    job_category: str | None = None,
+    sender_name: str | None = None,
+    value_prop: str | None = None,
+    body_template: str = DEFAULT_FOLLOWUP_BODY_TEMPLATE,
+) -> str:
+    """Render the follow-up body; the subject comes from the original outreach."""
+    replacements = {
+        "{{recruiter_name}}": _fallback(recruiter_name, "Hiring Team"),
+        "{{job_category}}": _fallback(job_category, "C2C"),
+        "{{sender_name}}": _fallback(sender_name, "Consulting Team"),
+        "{{value_prop}}": _fallback(value_prop, "I remain interested in the role."),
+    }
+    body = body_template
+    for token, value in replacements.items():
+        body = body.replace(token, value)
+    return body.strip()
 
 
 def render_email_template(

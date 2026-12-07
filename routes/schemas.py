@@ -179,6 +179,101 @@ class OutreachHistoryListResponse(BaseModel):
     items: list[OutreachHistoryResponse]
 
 
+class FollowUpCandidateResponse(BaseModel):
+    """One outreach record currently eligible for a follow-up."""
+
+    outreach_id: int
+    candidate_id: int | None = None
+    candidate_name: str | None = None
+    recruiter_name: str | None = None
+    recruiter_email: str
+    subject: str
+    message_id: str | None = None
+    sent_at: datetime
+    days_waiting: int
+    role: str | None = None
+    post_url: str | None = None
+    followup_count: int = 0
+    followup_status: str | None = None
+    replied: int = 0
+
+
+class FollowUpEligibleListResponse(BaseModel):
+    """Response wrapper for eligible follow-ups."""
+
+    total: int
+    items: list[FollowUpCandidateResponse]
+
+
+class FollowUpPreviewRequest(BaseModel):
+    """Request payload for previewing a threaded follow-up."""
+
+    outreach_id: int
+
+
+class FollowUpPreviewResponse(BaseModel):
+    """Threaded follow-up preview with In-Reply-To/References headers."""
+
+    outreach_id: int
+    recipient_email: str
+    subject: str
+    body: str
+    in_reply_to: str | None = None
+    references: str | None = None
+    candidate_name: str | None = None
+    days_waiting: int
+    eligible: bool
+    attachment_path: str | None = None
+
+
+class FollowUpSendRequest(BaseModel):
+    """Explicitly approved follow-up dispatch request."""
+
+    outreach_id: int
+    confirmed: bool = False
+    subject: str | None = None
+    body: str | None = None
+    attachment_path: str | None = None
+    cc: list[str] = Field(default_factory=list)
+    bcc: list[str] = Field(default_factory=list)
+
+
+class FollowUpSendResponse(BaseModel):
+    """Result of an approved follow-up dispatch."""
+
+    outreach_id: int
+    status: str
+    mode: str
+    recipient: str
+    subject: str
+    message: str
+    message_id: str | None = None
+    followup_status: str
+    simulated: bool = False
+    followup_count: int
+    last_followup_at: datetime | None = None
+
+
+class ReplySyncRequest(BaseModel):
+    """Optional overrides for an IMAP reply synchronization run."""
+
+    lookback_days: int | None = Field(default=None, ge=1, le=365)
+    limit: int | None = Field(default=None, ge=1, le=500)
+
+
+class ReplySyncResponse(BaseModel):
+    """Result of a read-only Gmail IMAP reply synchronization."""
+
+    mailbox: str
+    searched_since: str
+    messages_scanned: int
+    malformed_messages: int = 0
+    ambiguous_messages: int = 0
+    matched_outreach_ids: list[int] = Field(default_factory=list)
+    updated_outreach_ids: list[int] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
 class ResumeCustomizeRequest(BaseModel):
     """Request payload for tailoring a candidate resume to a job description."""
 

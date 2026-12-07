@@ -430,6 +430,166 @@ def _split_csv(raw: str) -> list[str]:
     return [part.strip() for part in raw.split(",") if part.strip()]
 
 
+def render_followup_center(client: BackendClient) -> None:
+    """Render reply synchronization and operator-approved follow-up controls."""
+    st.subheader("Follow-Up Center")
+
+    feedback = st.session_state.pop("followup_feedback", None)
+    if feedback:
+        st.success(feedback)
+
+    col_sync, col_result = st.columns([2, 3])
+    with col_sync:
+        lookback_days = st.number_input(
+            "Reply lookback (days)",
+            min_value=1,
+            max_value=365,
+            value=30,
+            step=1,
+            key="reply_lookback_days",
+        )
+        if st.button("Sync Replies (IMAP)", key="sync_replies_btn"):
+            try:
+                result = client.sync_replies(lookback_days=int(lookback_days))
+            except BackendClientError as exc:
+                st.error(f"Reply synchronization failed: {exc}")
+            else:
+                st.session_state["reply_sync_result"] = result
+    with col_result:
+        sync_result = st.session_state.get("reply_sync_result")
+        if sync_result:
+            updated_ids = sync_result.get("updated_outreach_ids") or []
+            st.success(
+                f"Mailbox '{_display_value(sync_result.get('mailbox'))}' scanned since "
+                f"{_display_value(sync_result.get('searched_since'))}: "
+                f"{sync_result.get('messages_scanned', 0)} message(s), "
+                f"{len(updated_ids)} outreach record(s) marked replied."
+            )
+            if updated_ids:
+                st.caption(f"Updated outreach IDs: {', '.join(str(i) for i in updated_ids)}")
+            for error in sync_result.get("errors") or []:
+                st.warning(error)
+        else:
+            st.caption(
+                "Reply sync opens Gmail IMAP read-only (INBOX) and never modifies messages."
+            )
+
+    try:
+        eligible = client.fetch_eligible_followups()
+    except BackendClientError as exc:
+        st.error(f"Could not load eligible follow-ups: {exc}")
+        return
+
+    if not eligible:
+        st.info(
+            "No follow-ups are due. A record becomes eligible only after a successfully sent "
+            "email with a Message-ID, no reply, and no previous follow-up."
+        )
+        return
+
+    st.markdown("**Eligible follow-ups**")
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Outreach ID": item.get("outreach_id"),
+                    "Recipient": _display_value(item.get("recruiter_email")),
+                    "Candidate": _display_value(item.get("candidate_name")),
+                    "Subject": _display_value(item.get("subject")),
+                    "Days Waiting": item.get("days_waiting"),
+                    "Replied": item.get("replied"),
+                    "Follow-ups": item.get("followup_count"),
+                    "Follow-Up State": _display_value(item.get("followup_status"), "none"),
+                }
+                for item in eligible
+            ]
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    options = {
+        f"#{item.get('outreach_id')} — {_display_value(item.get('recruiter_email'))} | "
+        f"{_display_value(item.get('subject'))}": item
+        for item in eligible
+    }
+    selected_label = st.selectbox(
+        "Select follow-up",
+        list(options.keys()),
+        key="followup_select",
+    )
+    selected = options[selected_label]
+    selected_id = int(selected["outreach_id"])
+
+    if st.button("Load Follow-Up Preview", key="followup_preview_btn"):
+        try:
+            preview = client.preview_followup(selected_id)
+        except BackendClientError as exc:
+            st.error(f"Could not load follow-up preview: {exc}")
+        else:
+            st.session_state["followup_preview"] = preview
+            st.session_state["followup_confirmed"] = False
+
+    preview = st.session_state.get("followup_preview")
+    if not preview or preview.get("outreach_id") != selected_id:
+        st.caption("Load the preview to review the threaded email before approving it.")
+        return
+
+    st.caption(
+        f"In-Reply-To: {_display_value(preview.get('in_reply_to'))} | "
+        f"References: {_display_value(preview.get('references'))}"
+    )
+    st.info(f"Recipient: **{_display_value(preview.get('recipient_email'))}**")
+
+    subject = st.text_input(
+        "Follow-up Subject",
+        value=_display_value(preview.get("subject"), ""),
+        key=f"followup_subject_{selected_id}",
+    )
+    body = st.text_area(
+        "Follow-up Body",
+        value=_display_value(preview.get("body"), ""),
+        height=220,
+        key=f"followup_body_{selected_id}",
+    )
+    attachment_path = st.text_input(
+        "PDF Attachment (optional)",
+        key="followup_attachment",
+        placeholder="clients/alex_resume.pdf or scratch/alex_Resume_...pdf",
+    )
+    confirmed = st.checkbox(
+        "I have reviewed this follow-up and approve sending it.",
+        key="followup_confirmed",
+    )
+
+    if st.button(
+        "Send Follow-Up",
+        type="primary",
+        disabled=not confirmed,
+        key="followup_send_btn",
+    ):
+        try:
+            result = client.send_followup(
+                outreach_id=selected_id,
+                confirmed=True,
+                subject=subject.strip() or None,
+                body=body.strip() or None,
+                attachment_path=attachment_path.strip() or None,
+            )
+        except BackendClientError as exc:
+            st.error(f"Follow-up send failed: {exc}")
+        else:
+            feedback = result.get("message", "Follow-up processed.")
+            if result.get("simulated"):
+                feedback = (
+                    f"{feedback} Simulated send recorded separately: real follow-up counters "
+                    "and eligibility are unchanged."
+                )
+            st.session_state["followup_feedback"] = feedback
+            st.session_state.pop("followup_preview", None)
+            st.rerun()
+
+
 def render_candidate_management(client: BackendClient) -> None:
     """Render candidate profile listing, creation, editing, and deletion controls."""
     st.subheader("Candidate Profiles")

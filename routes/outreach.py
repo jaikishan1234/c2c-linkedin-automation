@@ -27,8 +27,16 @@ from routes.schemas import (
     EmailPreviewResponse,
     EmailSendRequest,
     EmailSendResponse,
+    FollowUpCandidateResponse,
+    FollowUpEligibleListResponse,
+    FollowUpPreviewRequest,
+    FollowUpPreviewResponse,
+    FollowUpSendRequest,
+    FollowUpSendResponse,
     OutreachHistoryListResponse,
     OutreachHistoryResponse,
+    ReplySyncRequest,
+    ReplySyncResponse,
 )
 from services.email_service import (
     EmailSendError,
@@ -37,6 +45,22 @@ from services.email_service import (
     generate_message_id,
     is_valid_email_syntax,
     send_email,
+)
+from services.followup_service import (
+    FollowUpConfirmationError,
+    FollowUpError,
+    FollowUpNotEligibleError,
+    FollowUpNotFoundError,
+    FollowUpSendError,
+    build_followup_candidate,
+    build_followup_preview,
+    find_eligible_followups,
+    send_followup,
+)
+from services.imap_reply_detector import (
+    ImapConfigurationError,
+    ImapConnectionError,
+    sync_replies,
 )
 from services.email_templates import render_email_template
 from services.extraction import extract_jd_keywords
@@ -329,3 +353,143 @@ def retrieve_outreach_record(
             detail=f"Outreach record with id {outreach_id} not found",
         )
     return OutreachHistoryResponse.model_validate(record)
+
+
+@router.get("/followups/eligible", response_model=FollowUpEligibleListResponse)
+def list_eligible_followups(
+    delay_days: int | None = Query(default=None, ge=1, le=365),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> FollowUpEligibleListResponse:
+    """List sent outreach records that are due for one threaded follow-up."""
+    try:
+        records = find_eligible_followups(db, delay_days=delay_days, limit=limit)
+        items = [
+            FollowUpCandidateResponse(**build_followup_candidate(record).model_dump())
+            for record in records
+        ]
+    except DatabaseServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+    return FollowUpEligibleListResponse(total=len(items), items=items)
+
+
+@router.post("/followups/preview", response_model=FollowUpPreviewResponse)
+def preview_followup(
+    payload: FollowUpPreviewRequest,
+    db: Session = Depends(get_db),
+) -> FollowUpPreviewResponse:
+    """Render the threaded follow-up preview for operator review."""
+    try:
+        record = get_outreach_by_id(db, payload.outreach_id)
+    except DatabaseServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Outreach record with id {payload.outreach_id} not found",
+        )
+    if not record.message_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "Outreach record has no recorded Message-ID, so a threaded follow-up "
+                "cannot be generated."
+            ),
+        )
+
+    try:
+        preview = build_followup_preview(db, record)
+    except FollowUpError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+    return FollowUpPreviewResponse(**preview.model_dump())
+
+
+@router.post("/followups/send", response_model=FollowUpSendResponse)
+def dispatch_followup(
+    payload: FollowUpSendRequest,
+    db: Session = Depends(get_db),
+    clients_dir: Path = Depends(get_clients_dir),
+    resume_output_dir: Path = Depends(get_resume_output_dir),
+) -> FollowUpSendResponse:
+    """Send one explicitly approved follow-up with threading headers."""
+    try:
+        result = send_followup(
+            db,
+            outreach_id=payload.outreach_id,
+            confirmed=payload.confirmed,
+            subject=payload.subject,
+            body=payload.body,
+            attachment_path=payload.attachment_path,
+            cc=payload.cc,
+            bcc=payload.bcc,
+            clients_dir=clients_dir,
+            resume_output_dir=resume_output_dir,
+        )
+    except FollowUpConfirmationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except FollowUpNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except FollowUpNotEligibleError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except FollowUpSendError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+    except FollowUpError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+    except DatabaseServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+
+    return FollowUpSendResponse(**result.model_dump())
+
+
+@router.post("/sync-replies", response_model=ReplySyncResponse)
+def synchronize_replies(
+    payload: ReplySyncRequest | None = None,
+    db: Session = Depends(get_db),
+) -> ReplySyncResponse:
+    """Synchronize recruiter replies from Gmail IMAP (read-only)."""
+    request_payload = payload or ReplySyncRequest()
+    try:
+        result = sync_replies(
+            db,
+            lookback_days=request_payload.lookback_days,
+            message_limit=request_payload.limit or 200,
+        )
+    except (ImapConfigurationError, ImapConnectionError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except DatabaseServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+    return ReplySyncResponse(**result.model_dump())

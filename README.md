@@ -13,6 +13,7 @@ A modular Python application for collecting, filtering, extracting, storing, and
 - **FastAPI Backend:** Exposes REST endpoints for health checks, querying/importing leads, running the pipeline, and email preview/dispatch (`main.py`, `routes/`).
 - **Streamlit Dashboard:** Provides KPI overview metrics, category breakdown, search & filters, lead detail inspection, pipeline execution, and email preview/sending (`app.py`, `frontend/`).
 - **Safe Email Outreach:** Mock email mode is enabled by default, requires explicit user confirmation before sending, and blocks real SMTP dispatch to `.example` / placeholder addresses (`services/email_service.py`).
+- **Threaded Follow-Ups & Reply Sync:** Detects successfully sent outreach with no reply and no prior follow-up, waits the configurable interval (`FOLLOWUP_DELAY_DAYS`, default 7), renders a threaded `Re:` preview carrying `In-Reply-To`/`References` from the stored `Message-ID`, reserves each follow-up atomically before SMTP dispatch so concurrent requests cannot double-send, dispatches only after explicit approval, and syncs recruiter replies read-only from Gmail IMAP 993 (`services/followup_service.py`, `services/imap_reply_detector.py`).
 - **AI Resume Customization:** Tailors the selected candidate's own resume to a job description through a configurable Gemini -> OpenRouter -> Groq chain, validates the structured JSON against anti-fabrication rules, rewrites DOCX text run-by-run to keep fonts and styles, and writes the result to the protected `scratch/` directory (`services/resume_customizer.py`, `services/llm_client.py`).
 
 ## Technology Stack
@@ -86,6 +87,8 @@ c2c-linkedin-automation/
 │   ├── lock_util.py           # File lock & Word COM serialization
 │   ├── resume_customizer.py   # DOCX/PDF resume tailoring pipeline
 │   ├── customizers/           # Per-candidate resume customizer hooks
+│   ├── followup_service.py    # Follow-up eligibility, preview & approved dispatch
+│   ├── imap_reply_detector.py # Read-only Gmail IMAP reply synchronization
 │   ├── extraction.py          # Lead field extraction & classification
 │   ├── filtering.py           # Date, US location, keyword & dedup filters
 │   └── pipeline.py            # Composable pipeline orchestration
@@ -148,6 +151,10 @@ Start the FastAPI backend and Streamlit dashboard in two separate PowerShell ter
 | `POST` | `/api/outreach/preview` | Render email subject/body preview for a lead or custom fields. |
 | `POST` | `/api/outreach/send` | Simulate (mock) or send a single user-confirmed email (`confirmed=true`). |
 | `POST` | `/api/resumes/customize` | Tailor a candidate resume to a lead/job description and return the reviewable rewrite plus output paths. |
+| `GET` | `/api/outreach/followups/eligible` | List sent outreach records that are due for one follow-up. |
+| `POST` | `/api/outreach/followups/preview` | Render the threaded follow-up preview (original subject + Message-ID headers). |
+| `POST` | `/api/outreach/followups/send` | Send one explicitly approved follow-up (`confirmed=true`). |
+| `POST` | `/api/outreach/sync-replies` | Read-only Gmail IMAP reply synchronization with a bounded lookback window. |
 
 ## AI Resume Customization (Phase 8)
 
@@ -158,6 +165,18 @@ Start the FastAPI backend and Streamlit dashboard in two separate PowerShell ter
 - **Configuration:** `GEMINI_API_KEY`/`GEMINI_MODEL`, `OPENROUTER_API_KEY`/`OPENROUTER_MODEL`, `GROQ_API_KEY`/`GROQ_MODEL` (optional `*_API_BASE_URL`, `LLM_TIMEOUT_SECONDS`, `LLM_TEMPERATURE`), plus `RESUME_OUTPUT_DIR` (default `./scratch`).
 - **Conversions:** PDF resumes need `pdf2docx`; DOCX-to-PDF needs Windows with licensed Microsoft Word, `docx2pdf`, and `pywin32`. Word COM calls are serialized through `services/lock_util.py`, and Word is released through COM instead of `taskkill`.
 - **Customizer hooks:** a candidate can set `customizer_key` to register a per-template hook in `services/customizers/__init__.py`; hooks run only after the anti-fabrication validation passes.
+
+## Threaded Follow-Ups & IMAP Reply Detection (Phase 9)
+
+`GET /api/outreach/followups/eligible`, `POST /api/outreach/followups/preview`, `POST /api/outreach/followups/send`, and `POST /api/outreach/sync-replies` back the dashboard's Follow-Up Center.
+
+- **Eligibility:** only `email_sent_status == "sent"` records with a recorded `Message-ID`, `replied == 0`, `followup_count == 0`, and at least `FOLLOWUP_DELAY_DAYS` elapsed. Mock, failed, sending, and uncertain records are never followed up.
+- **Threading:** the subject becomes `Re: <original subject>` (never double-prefixed) and the message carries `In-Reply-To`/`References` set to the original `Message-ID`.
+- **Reservation state machine:** a per-record `followup_status` (`None -> sending -> sent | failed | uncertain | mock_sent`) is claimed with a conditional UPDATE *before* SMTP, so only one concurrent request can dispatch. `sent` increments `followup_count` and sets `last_followup_at`; `mock_sent` records the simulation without touching real counters and leaves the record eligible for a real follow-up; `failed` (definite pre-send failure) is retriable; `uncertain` blocks retries because the message may already have been delivered. A `sending` reservation older than `FOLLOWUP_RESERVATION_TIMEOUT_MINUTES` (default 15) is transitioned to `uncertain`, never retried: the process may have crashed after SMTP accepted the message, so an operator must reconcile the delivery status first.
+- **Reply sync:** opens `IMAP_HOST:IMAP_PORT` (default `imap.gmail.com:993`) with SSL, selects `IMAP_MAILBOX` read-only, searches `SINCE` within `REPLY_LOOKBACK_DAYS` (bounded 1–365, default 30), fetches headers in batches with `BODY.PEEK` (never marking mail as read), and always logs out. Matching prioritises exact `In-Reply-To`/`References` hits on the stored `Message-ID`; a normalized sender plus normalized `Re:` subject is only a fallback, requires a message date at or after the original dispatch, and is skipped (reported as ambiguous) when it would match more than one outreach record. Sender alone never matches. Updates are idempotent (`replied = 1` only when it was 0).
+- **Configuration:** `GMAIL_EMAIL` and `GMAIL_APP_PASSWORD` (already required for SMTP) plus `FOLLOWUP_DELAY_DAYS`, `FOLLOWUP_RESERVATION_TIMEOUT_MINUTES`, `IMAP_HOST`, `IMAP_PORT`, `IMAP_MAILBOX`, `REPLY_LOOKBACK_DAYS`, `IMAP_TIMEOUT_SECONDS`.
+- **Spec alignment:** the PDF describes eligibility as sent *exactly* X days ago; this implementation treats it as *at least* X days elapsed so a missed scheduler window does not silently drop a follow-up. The PDF's AI-generated value proposition is deliberately deferred — the body uses a deterministic, fact-only sentence built from the stored candidate profile (no paid LLM call, no fabrication).
+- **Safety:** mock email mode stays the default, follow-up content is generated deterministically from stored profile data, and no bulk or unsolicited outreach is performed.
 
 ## Running Tests
 
@@ -199,3 +218,6 @@ To enable live LinkedIn collection later without changing filtering, extraction,
 - **AI Customization Requires Configuration:** no LLM provider is called until an API key and model are configured, and paid requests are never made by the test suite (all LLM responses and conversions are mocked).
 - **Style Preservation Limits:** rewritten paragraphs keep their paragraph style and the first run's font/color, but a paragraph mixing several fonts collapses to its first run's formatting.
 - **Optional Document Converters:** `pdf2docx` and `docx2pdf` are declared in `requirements.txt`; PDF compilation still requires Windows, Microsoft Word, and `pywin32`.
+- **Follow-Ups Are Manual:** one approved real follow-up per outreach record; there is no automated or bulk follow-up sending. Simulated sends are recorded separately (`followup_status = mock_sent`) and never consume real eligibility. An uncertain SMTP outcome blocks automatic retries (state `uncertain`), as does a follow-up reservation that expired without a recorded result, and both need delivery status reconciled manually before the record can be followed up again.
+- **Reply Matching Is Conservative:** threaded replies and `Re:`-subject replies from the same recruiter address are detected; replies sent from a different address without threading headers are not attributed to the outreach.
+- **LLM Value Proposition Not Wired:** the company spec suggests an AI-written follow-up value proposition; this implementation uses a deterministic, fact-only sentence from the stored candidate profile to avoid paid calls and fabrication.

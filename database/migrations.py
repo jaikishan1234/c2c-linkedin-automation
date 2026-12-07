@@ -10,6 +10,11 @@ _LEAD_COLUMNS_MIGRATION: tuple[tuple[str, str], ...] = (
     ("jd_keywords", "JSON"),
 )
 
+_OUTREACH_COLUMNS_MIGRATION: tuple[tuple[str, str], ...] = (
+    ("followup_status", "VARCHAR(50)"),
+    ("followup_reserved_at", "DATETIME"),
+)
+
 
 def run_migrations(target_engine: Engine) -> None:
     """Apply idempotent schema updates to existing SQLite tables inside a transaction."""
@@ -41,6 +46,15 @@ def run_migrations(target_engine: Engine) -> None:
 
         outreach_info = conn.execute(text("PRAGMA table_info(outreach_history)")).fetchall()
         if outreach_info:
+            existing_outreach_columns = {row[1] for row in outreach_info}
+            for column_name, column_type in _OUTREACH_COLUMNS_MIGRATION:
+                if column_name not in existing_outreach_columns:
+                    conn.execute(
+                        text(
+                            f"ALTER TABLE outreach_history ADD COLUMN {column_name} {column_type}"
+                        )
+                    )
+
             conn.execute(text("DROP INDEX IF EXISTS uq_outreach_sent_candidate_email"))
             conn.execute(
                 text(
